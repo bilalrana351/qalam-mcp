@@ -1,9 +1,11 @@
-"""The remembered Qalam password lives in Windows Credential Manager and never in a file."""
+"""The remembered Qalam password lives in the system's credential store and never in a file."""
 
-import os
+import json
+import sys
 
 import httpx
 import pytest
+from keyring.errors import PasswordDeleteError
 from test_reauthentication import Portal
 
 from qalam_mcp import session
@@ -12,7 +14,12 @@ from qalam_mcp.errors import QalamError
 from qalam_mcp.session import QalamCredentials, SessionStore
 
 PASSWORD = "synthetic-password"
-windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows Credential Manager")
+BACKENDS = {
+    "win32": "keyring.backends.Windows",
+    "darwin": "keyring.backends.macOS",
+    "linux": "keyring.backends.SecretService",
+}
+needs_store = pytest.mark.skipif(session.credential_vault() is None, reason="no credential store")
 
 
 def assert_not_on_disk(directory):
@@ -25,11 +32,9 @@ def assert_not_on_disk(directory):
     assert not (directory / "qalam-credentials.json").exists()
 
 
-@windows_only
+@needs_store
 @pytest.mark.real_vault
-def test_real_credential_manager_holds_the_password_and_no_file_does(tmp_path, fixtures):
-    from keyring.backends.Windows import WinVaultKeyring
-
+def test_real_store_holds_the_password_and_no_file_does(tmp_path, fixtures):
     store = SessionStore(tmp_path / "private")
     portal = Portal(fixtures)
     client = QalamClient(store, httpx.MockTransport(portal))
@@ -37,7 +42,7 @@ def test_real_credential_manager_holds_the_password_and_no_file_does(tmp_path, f
         result = client.login("synthetic-user", PASSWORD, remember=True)
         assert result["auto_login_enabled"]
         assert_not_on_disk(store.directory)
-        assert isinstance(session.credential_vault(), WinVaultKeyring)
+        assert type(session.credential_vault()).__module__ == BACKENDS[sys.platform]
 
         # A separate client, as a separate agent process would be, can still renew.
         other = QalamClient(SessionStore(store.directory), httpx.MockTransport(portal))
@@ -86,7 +91,7 @@ def test_vault_failure_is_reported_without_the_password_or_a_file(store, monkeyp
     assert not store.directory.exists() or not list(store.directory.iterdir())
 
 
-def test_without_credential_manager_remembering_is_refused_not_downgraded(store, monkeypatch):
+def test_without_a_credential_store_remembering_is_refused_not_downgraded(store, monkeypatch):
     monkeypatch.setattr(session, "credential_vault", lambda: None)
     credentials = QalamCredentials(store.directory)
     assert credentials.read() is None
@@ -103,3 +108,65 @@ def test_corrupt_vault_entry_is_reported(store):
     with pytest.raises(QalamError) as caught:
         credentials.read()
     assert caught.value.code == "SESSION_INVALID"
+
+
+class Untouchable:
+    def __getattr__(self, name):
+        raise AssertionError(f"the credential store was asked to {name}")
+
+
+def test_store_is_never_opened_for_users_who_did_not_opt_in(store, fixtures, monkeypatch):
+    # A locked keyring would prompt, or fail where there is no desktop, on every read.
+    monkeypatch.setattr(session, "credential_vault", lambda: Untouchable())
+    portal = Portal(fixtures)
+    client = QalamClient(store, httpx.MockTransport(portal))
+    client.login("synthetic-user", PASSWORD)
+    assert client.status()["auto_login_enabled"] is False
+    portal.expired = True
+    with pytest.raises(QalamError) as caught:
+        client.list_courses()
+    assert caught.value.code == "AUTH_REQUIRED"
+    client.logout()
+
+
+def test_failed_removal_is_not_reported_as_removed(store, vault, monkeypatch):
+    # The macOS backend raises the same error for "denied" as for "not found".
+    credentials = QalamCredentials(store.directory)
+    credentials.save("synthetic-user", PASSWORD)
+
+    def denied(*_):
+        raise PasswordDeleteError("denied")
+
+    monkeypatch.setattr(vault, "delete_password", denied)
+    with pytest.raises(QalamError) as caught:
+        credentials.forget()
+    assert caught.value.code == "CREDENTIALS_UNAVAILABLE"
+    assert credentials.read()["password"] == PASSWORD
+
+
+def old_file(store):
+    """What versions before the credential store wrote for --remember-qalam."""
+    path = store.directory / "qalam-credentials.json"
+    value = {"version": 1, "username": "synthetic-user", "password": PASSWORD, "retry_after": 0}
+    store.write_private(path.name, json.dumps(value))
+    return path
+
+
+def test_password_file_of_an_earlier_version_moves_into_the_store(store):
+    path = old_file(store)
+    credentials = QalamCredentials(store.directory)
+    assert credentials.read()["password"] == PASSWORD
+    assert not path.exists()
+    assert credentials.read()["username"] == "synthetic-user"
+
+
+def test_password_file_is_kept_when_it_cannot_be_moved_and_logout_removes_it(
+    store, fixtures, monkeypatch
+):
+    path = old_file(store)
+    monkeypatch.setattr(session, "credential_vault", lambda: None)
+    client = QalamClient(store, httpx.MockTransport(Portal(fixtures)))
+    assert client.status(check_online=False)["auto_login_enabled"] is False
+    assert path.exists()
+    client.logout()
+    assert not path.exists()

@@ -20,7 +20,7 @@ def fixtures():
 
 
 class MemoryVault:
-    """Stands in for Windows Credential Manager so tests never touch the real one."""
+    """Stands in for the credential store so tests never touch the real one."""
 
     def __init__(self):
         self.entries = {}

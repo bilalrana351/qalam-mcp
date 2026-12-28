@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 
 import httpx
 import pytest
@@ -130,9 +131,9 @@ def test_safe_and_qalam_auto_renewal_are_separate_entries(safe, store):
     assert safe.read()["username"] == USER
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows Credential Manager")
+@pytest.mark.skipif(session.credential_vault() is None, reason="no credential store")
 @pytest.mark.real_vault
-def test_real_credential_manager_round_trip(tmp_path):
+def test_real_store_round_trip(tmp_path):
     entry = LoginSafe(tmp_path)
     try:
         entry.save(USER, PASSWORD)
@@ -164,7 +165,7 @@ async def test_sign_in_tool_reports_plainly_and_hides_the_login(
 def tk_root():
     # One per module: creating several in a process sometimes fails on Windows.
     tkinter = pytest.importorskip("tkinter")
-    if os.name != "nt" and not os.environ.get("DISPLAY"):
+    if sys.platform == "linux" and not os.environ.get("DISPLAY"):
         pytest.skip("no display")
     root = tkinter.Tk()
     root.withdraw()

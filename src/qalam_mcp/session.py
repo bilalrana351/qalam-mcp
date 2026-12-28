@@ -2,9 +2,10 @@
 
 import json
 import os
+import sys
 import tempfile
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 
 from filelock import FileLock, Timeout
@@ -145,23 +146,31 @@ class LmsSessionStore(PrivateStore):
             self.write_private(self.filename, json.dumps(data))
 
 
+STORE_NAMES = {"win32": "Windows Credential Manager", "darwin": "the macOS Keychain"}
+STORE_NAME = STORE_NAMES.get(sys.platform, "the system keyring (Secret Service)")
+
+
 def credential_vault():
-    """Windows Credential Manager, or None elsewhere.
+    """This system's own credential store, or None where there is none, as on most servers.
 
     Named explicitly rather than through keyring's automatic choice, which could select a
     third-party backend that writes to a file.
     """
-    if os.name != "nt":
-        return None
-    from keyring.backends.Windows import WinVaultKeyring
+    if sys.platform == "win32":
+        from keyring.backends.Windows import WinVaultKeyring
 
-    vault = WinVaultKeyring()
-    vault.persist = "local machine"  # never roams with the Windows account
-    return vault
+        vault = WinVaultKeyring()
+        vault.persist = "local machine"  # never roams with the Windows account
+        return vault
+    if sys.platform == "darwin":
+        from keyring.backends.macOS import Keyring
+    else:
+        from keyring.backends.SecretService import Keyring
+    return Keyring() if Keyring.viable else None
 
 
 class VaultEntry:
-    """One JSON value in Windows Credential Manager, never in a file."""
+    """One JSON value in the system's credential store, never in a file."""
 
     prefix = ""
     account = ""
@@ -182,7 +191,7 @@ class VaultEntry:
             # Backend errors are not repeated: they could carry the value being stored.
             raise QalamError(
                 "CREDENTIALS_UNAVAILABLE",
-                f"Windows Credential Manager could not be used for {self.label}. "
+                f"{STORE_NAME[0].upper()}{STORE_NAME[1:]} could not be used for {self.label}. "
                 "Nothing was written to a file instead.",
             ) from None
 
@@ -212,32 +221,78 @@ class VaultEntry:
             if vault is None:
                 raise QalamError(
                     "AUTO_LOGIN_UNSUPPORTED",
-                    "Remembering a NUST password needs Windows Credential Manager.",
+                    f"Remembering a NUST password needs {STORE_NAME}, which is not available here.",
                 )
             vault.set_password(self.service, self.account, json.dumps({"version": 1, **value}))
 
     def forget(self) -> None:
         with self._vault() as vault:
-            if vault:
-                with suppress(PasswordDeleteError):  # nothing was stored
-                    vault.delete_password(self.service, self.account)
+            if vault is None:
+                return
+            try:
+                vault.delete_password(self.service, self.account)
+            except PasswordDeleteError:
+                # Usually nothing was stored, but macOS says the same when it refuses.
+                if vault.get_password(self.service, self.account) is not None:
+                    raise
 
 
 class QalamCredentials(VaultEntry):
     """Opt-in credentials for automatic Qalam renewal. Callers hold the Qalam session lock.
 
     Kept separate from session.json so existing session consumers never receive passwords.
+    An empty marker file records the opt-in, so that nobody else's reads open the credential
+    store: a locked one prompts, and fails without a desktop.
     """
 
     prefix = "qalam-mcp"
     account = "qalam-auto-login"
     label = "Qalam auto-login"
 
+    def __init__(self, directory: Path | None = None):
+        super().__init__(directory)
+        self.files = PrivateStore(directory)
+        self.marker = self.files.directory / "qalam-auto-login"
+        self.old_file = self.files.directory / "qalam-credentials.json"
+
+    def read(self) -> dict | None:
+        self._adopt_old_file()
+        return super().read() if self.marker.exists() else None
+
+    def _adopt_old_file(self) -> None:
+        """Moves the password that earlier versions kept in a file into the credential store."""
+        if self.old_file.is_symlink() or not self.old_file.exists():
+            return
+        with self._vault() as vault:
+            if vault is None:
+                return  # unused from now on; logout removes it
+        try:
+            value = json.loads(self.old_file.read_text())
+            usable = self.valid(value)
+        except (OSError, ValueError, AttributeError):
+            usable = False
+        if usable:
+            self.save(value["username"], value["password"], value.get("retry_after", 0))
+        self.old_file.unlink()
+
+    def forget(self) -> None:
+        self.old_file.unlink(missing_ok=True)
+        if self.marker.exists():
+            super().forget()
+            self.marker.unlink(missing_ok=True)
+
     def valid(self, value: dict) -> bool:
         return super().valid(value) and isinstance(value.get("retry_after", 0), (int, float))
 
     def save(self, username: str, password: str, retry_after: float = 0) -> None:
-        self.store(username=username, password=password, retry_after=retry_after)
+        first = not self.marker.exists()
+        self.files.write_private(self.marker.name, "")  # before the entry it stands for
+        try:
+            self.store(username=username, password=password, retry_after=retry_after)
+        except QalamError:
+            if first:
+                self.marker.unlink(missing_ok=True)
+            raise
 
     def defer(self, credentials: dict) -> None:
         # Shared between processes; a burst of reads must not hammer a failed login.
