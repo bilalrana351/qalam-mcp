@@ -1,0 +1,33 @@
+name: Tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run ruff check . && uv run ruff format --check .
+      - run: uv run playwright install chromium
+      - name: Test
+        if: runner.os != 'Linux'
+        run: uv run pytest -q -rs
+      # A desktop's keyring and display, so the login safe is tested for real.
+      - name: Test with a keyring and a display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gnome-keyring libglib2.0-bin xvfb
+          dbus-run-session -- xvfb-run -a bash -c '
+            echo synthetic | gnome-keyring-daemon --unlock --components=secrets
+            uv run pytest -q -rs'
