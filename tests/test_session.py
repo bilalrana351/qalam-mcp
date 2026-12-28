@@ -1,8 +1,10 @@
 import json
 import os
+from pathlib import Path
 
 import pytest
 
+from qalam_mcp import session
 from qalam_mcp.errors import QalamError
 from qalam_mcp.session import LmsSessionStore, SessionStore
 
@@ -53,3 +55,10 @@ def test_corrupt_lms_session_is_reported(tmp_path):
     with pytest.raises(QalamError) as caught:
         store.load()
     assert caught.value.code == "SESSION_INVALID"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_windows_state_lives_outside_appdata(monkeypatch):
+    # Packaged apps get a private copy of AppData, so a terminal login would not be shared.
+    monkeypatch.delenv("QALAM_STATE_DIR", raising=False)
+    assert session.state_directory() == Path.home() / ".qalam-mcp"

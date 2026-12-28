@@ -119,7 +119,8 @@ allow. If the LMS already has the same files, the server says so and does nothin
 
 - By default the server keeps only the session that signing in produces.
 - Sessions live in your user data folder, not in the project. That's
-  `~/.local/share/qalam-mcp` on Linux and the usual app-data folder on macOS and Windows.
+  `~/.local/share/qalam-mcp` on Linux, the usual app-data folder on macOS and
+  `%USERPROFILE%\.qalam-mcp` on Windows.
   Set `QALAM_STATE_DIR` to use a different folder.
 - The files are readable only by you. They aren't encrypted, though, and anyone who can
   read them can act as you on Qalam and the LMS.

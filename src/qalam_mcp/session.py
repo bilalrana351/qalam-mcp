@@ -18,7 +18,13 @@ HOST = "qalam.nust.edu.pk"
 
 def state_directory() -> Path:
     configured = os.environ.get("QALAM_STATE_DIR")
-    return Path(configured).expanduser().resolve() if configured else user_data_path("qalam-mcp")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    if os.name == "nt":
+        # Packaged apps such as Claude desktop see a private copy of AppData, so a terminal
+        # login saved there would not be shared with the server they start.
+        return Path.home() / ".qalam-mcp"
+    return user_data_path("qalam-mcp")
 
 
 class PrivateStore:
