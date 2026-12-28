@@ -45,14 +45,18 @@ def parser() -> argparse.ArgumentParser:
     login.add_argument(
         "--remember-qalam",
         action="store_true",
-        help="Opt in to automatic Qalam re-login. Saves the password in Windows Credential "
-        "Manager, never in a file. Direct HTTPS only; logout removes it.",
+        help="Opt in to automatic Qalam re-login. Saves the password in this system's "
+        "credential store, never in a file. Direct HTTPS only; logout removes it.",
     )
     status = sub.add_parser("status", help="Check Qalam and LMS sign-ins.")
     status.add_argument("--offline", action="store_true")
     logout = sub.add_parser("logout", help="Forget the shared local sign-ins.")
     logout.add_argument("--only", choices=auth.SYSTEMS)
-    sub.add_parser("shortcut", help="Put the sign-in and login safe on the Windows Desktop.")
+    sub.add_parser(
+        "shortcut",
+        help="Add Sign in to NUST and NUST login safe to the "
+        "Desktop, or to the applications menu on Linux.",
+    )
     sub.add_parser("config", help="Print local MCP JSON configuration; contains no credentials.")
     token = sub.add_parser(
         "token", help="Create/show the separate secret used for HTTP MCP access."
@@ -147,9 +151,9 @@ def main() -> None:
         elif args.command == "logout":
             result = auth.logout(QalamClient(store), lms, [args.only] if args.only else None)
         elif args.command == "shortcut":
-            from .signin import create_shortcuts
+            from . import shortcuts
 
-            result = {"ok": True, "paths": [str(path) for path in create_shortcuts()]}
+            result = {"ok": True, "paths": [str(path) for path in shortcuts.create()]}
         elif args.command == "config":
             result = configuration()
             if "QALAM_STATE_DIR" in os.environ:

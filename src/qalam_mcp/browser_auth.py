@@ -115,11 +115,13 @@ def browser_read(cdp_url: str, path: str) -> tuple[str, list[dict], str]:
 
 
 async def launch_visible(playwright):
-    """The Edge that Windows ships, or Playwright's own Chromium elsewhere."""
-    try:
-        return await playwright.chromium.launch(headless=False, channel="msedge")
-    except BrowserError:
-        return await playwright.chromium.launch(headless=False)
+    """An installed Edge or Chrome, or else Playwright's own Chromium."""
+    for channel in ("msedge", "chrome"):
+        try:
+            return await playwright.chromium.launch(headless=False, channel=channel)
+        except BrowserError:
+            continue
+    return await playwright.chromium.launch(headless=False)
 
 
 @asynccontextmanager
@@ -144,9 +146,9 @@ async def visible_window(cdp_url: str | None = None):
     except BrowserError as exc:
         raise QalamError(
             "BROWSER_UNAVAILABLE",
-            "Could not start or use a browser. Install one with `uv run playwright install "
-            "chromium` and run browser login on a machine with a desktop. Alternatively pass "
-            "--cdp-url for a browser you already launched.",
+            "Could not start or use a browser. Install Chrome or Edge, or run "
+            "`uv run playwright install chromium`, and sign in on a machine with a desktop. "
+            "Alternatively pass --cdp-url for a browser you already launched.",
         ) from exc
 
 

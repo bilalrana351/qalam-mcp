@@ -144,13 +144,21 @@ async def test_lms_login_can_be_cancelled_or_time_out(monkeypatch):
     assert caught.value.code == "LOGIN_CANCELLED"
 
 
-async def test_sign_in_prefers_the_installed_browser_and_falls_back(monkeypatch):
+async def test_sign_in_prefers_an_installed_browser_and_falls_back(monkeypatch):
     page = FakePage((LMS + "/my/", {"sesskey": "k3y", "userId": 7}))
     playwright, browser, _ = lms_window(monkeypatch, page)
-    playwright.chromium.launch.side_effect = [BrowserError("no Edge"), browser]
+    playwright.chromium.launch.side_effect = [
+        BrowserError("no Edge"),
+        BrowserError("no Chrome"),
+        browser,
+    ]
     await lms_browser_login(MagicMock(), timeout=5)
     launches = [call.kwargs for call in playwright.chromium.launch.await_args_list]
-    assert launches == [{"headless": False, "channel": "msedge"}, {"headless": False}]
+    assert launches == [
+        {"headless": False, "channel": "msedge"},
+        {"headless": False, "channel": "chrome"},
+        {"headless": False},
+    ]
 
 
 class QalamPage(FakePage):

@@ -1,8 +1,6 @@
 """The double-click sign-in: no console, only NUST's pages and plain messages."""
 
-import os
 import sys
-from pathlib import Path
 
 import pytest
 from filelock import FileLock
@@ -74,13 +72,8 @@ def test_a_second_click_does_not_open_a_second_window(button, tmp_path):
     assert asked == [] and "already open" in messages[0]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows shortcut")
-def test_shortcuts_start_without_a_console(tmp_path):
-    from win32com.client import Dispatch
-
-    expected = {"Sign in to NUST": "signin", "NUST login safe": "safe_window"}
-    assert signin.create_shortcuts(tmp_path) == [tmp_path / f"{n}.lnk" for n in expected]
-    for name, module in expected.items():
-        link = Dispatch("WScript.Shell").CreateShortcut(str(tmp_path / f"{name}.lnk"))
-        assert Path(link.TargetPath) == Path(sys.executable).with_name("pythonw.exe")
-        assert link.Arguments == f"-P -m qalam_mcp.{module}"
+def test_message_is_printed_where_no_box_can_be_shown(monkeypatch, capsys):
+    monkeypatch.setattr(signin.sys, "platform", "linux")
+    monkeypatch.setitem(sys.modules, "tkinter", None)  # a Python without Tk
+    signin.show("plain words")
+    assert capsys.readouterr().out == "plain words\n"

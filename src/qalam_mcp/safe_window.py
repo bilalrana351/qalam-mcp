@@ -1,15 +1,16 @@
-"""A small local window where the user types the NUST login once. Run with pythonw."""
+"""A small local window where the user types the NUST login once."""
 
 import tkinter
 from tkinter import ttk
 
 from .errors import QalamError
 from .login_safe import LoginSafe
+from .session import STORE_NAME
 
 TITLE = "NUST login safe"
 ABOUT = (
-    "Your login is kept in Windows Credential Manager on this laptop. It is used only when you "
-    "ask Claude to sign you in or use the Sign in to NUST button. Claude never sees it."
+    f"Your login is kept in {STORE_NAME} on this computer. It is used only when you ask your "
+    "agent to sign you in or use the Sign in to NUST button. Your agent never sees it."
 )
 
 
@@ -66,7 +67,7 @@ class SafeWindow:
         self.safe.save(username, password, self.lms_username.get())
         for entry in (self.username, self.password, self.lms_username):
             entry.delete(0, "end")
-        return "Saved. You can close this window and ask Claude to sign you in."
+        return "Saved. You can close this window and ask your agent to sign you in."
 
     def delete(self) -> None:
         self._attempt(self._delete)

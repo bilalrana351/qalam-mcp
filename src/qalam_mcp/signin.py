@@ -1,13 +1,10 @@
-"""Sign in by double-clicking a shortcut, or from the login safe when the user asks an agent to.
+"""Sign in by clicking a shortcut, or from the login safe when the user asks an agent to.
 
-The shortcut runs with pythonw, so there is no output stream; anything to say goes in a message
-box."""
+The shortcut has no terminal, so anything to say goes in a message box."""
 
 import asyncio
-import os
 import sys
 from contextlib import contextmanager
-from pathlib import Path
 
 from filelock import FileLock, Timeout
 
@@ -17,10 +14,9 @@ from .client import QalamClient
 from .errors import QalamError
 from .lms.service import LmsService
 from .login_safe import LoginSafe
-from .session import LmsSessionStore, SessionStore
+from .session import STORE_NAME, LmsSessionStore, SessionStore
 
 TITLE = "Sign in to NUST"
-SHORTCUTS = {TITLE: "signin", "NUST login safe": "safe_window"}
 TIMEOUT_SECONDS = 600
 AGENT_TIMEOUT_SECONDS = 300
 NAMES = {"qalam": "Qalam", "lms": "LMS"}
@@ -29,7 +25,8 @@ REASONS = {
     "LOGIN_TIMEOUT": "it took too long.",
     "NETWORK_ERROR": "the site could not be reached. Check your internet connection.",
     "PORTAL_BLOCKED": "the site blocked this computer. Try another network.",
-    "BROWSER_UNAVAILABLE": "no browser window could be opened.",
+    "BROWSER_UNAVAILABLE": "no browser window could be opened. Install Chrome or Edge.",
+    "CREDENTIALS_UNAVAILABLE": f"{STORE_NAME} could not be opened. Unlock it and try again.",
     "LOGIN_FAILED": "NUST did not accept the saved login. Save it again in NUST login safe.",
     "NOT_TRIED": "it uses the same login, so it was not tried.",
     "SESSION_BUSY": "another program is using the saved sign-in. Wait a minute.",
@@ -37,13 +34,23 @@ REASONS = {
 
 
 def show(message: str) -> None:
-    if os.name == "nt":
+    if sys.platform == "win32":
         import ctypes
 
         foreground = 0x10000
         ctypes.windll.user32.MessageBoxW(None, message, TITLE, foreground)
-    else:
+        return
+    try:
+        import tkinter
+        from tkinter import messagebox
+
+        root = tkinter.Tk()
+    except Exception:  # no Tk, or no display
         print(message)
+        return
+    root.withdraw()
+    messagebox.showinfo(TITLE, message, parent=root)
+    root.destroy()
 
 
 def describe(systems: list[str], results: dict[str, dict]) -> str | None:
@@ -58,7 +65,7 @@ def describe(systems: list[str], results: dict[str, dict]) -> str | None:
         lines.append(f"{NAMES[name]}: not signed in, because {reason(result)}")
     if not failed:
         return None
-    return "\n".join([*lines, "", "Double-click the shortcut to try again."])
+    return "\n".join([*lines, "", f"Open {TITLE} again to retry."])
 
 
 @contextmanager
@@ -117,14 +124,14 @@ def sign_in_with_safe(client: QalamClient, service: LmsService) -> dict:
     if not login:
         raise QalamError(
             "SAFE_EMPTY",
-            "No NUST login is saved. Ask the user to open 'NUST login safe' on the Desktop and "
-            "save it there. Never ask for the password in chat.",
+            "No NUST login is saved. Ask the user to open NUST login safe and save it "
+            "there (`qalam-mcp shortcut` adds it). Never ask for the password in chat.",
         )
     if login["rejected"]:
         raise QalamError(
             "SAFE_LOGIN_REJECTED",
             "NUST did not accept the saved login, so it will not be tried again. Ask the user "
-            "to save it again in 'NUST login safe' on the Desktop.",
+            "to save it again in NUST login safe.",
         )
     with only_one(client.store):
         systems = needed(client, service)
@@ -176,26 +183,6 @@ def main() -> None:
         message = f"Not signed in. The sign-in stopped unexpectedly ({type(exc).__name__})."
     if message:
         show(message)
-
-
-def create_shortcuts(folder: Path | None = None) -> list[Path]:
-    if os.name != "nt":
-        raise QalamError("UNSUPPORTED", "The sign-in shortcuts are available on Windows only.")
-    from win32com.client import Dispatch
-
-    shell = Dispatch("WScript.Shell")
-    python = Path(sys.executable).with_name("pythonw.exe")
-    paths = []
-    for name, module in SHORTCUTS.items():
-        path = Path(folder or shell.SpecialFolders("Desktop")) / f"{name}.lnk"
-        link = shell.CreateShortcut(str(path))
-        link.TargetPath = str(python)
-        link.Arguments = f"-P -m qalam_mcp.{module}"
-        link.WorkingDirectory = str(python.parent)
-        link.Description = "Personal NUST Qalam and LMS sign-in"
-        link.Save()
-        paths.append(path)
-    return paths
 
 
 if __name__ == "__main__":
