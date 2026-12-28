@@ -5,7 +5,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from playwright.async_api import Error as BrowserError
 
-from qalam_mcp.browser_auth import browser_read, lms_browser_login
+from qalam_mcp.browser_auth import (
+    browser_login,
+    browser_read,
+    lms_browser_login,
+    sign_in_window,
+)
 from qalam_mcp.errors import QalamError
 
 
@@ -139,9 +144,104 @@ async def test_lms_login_can_be_cancelled_or_time_out(monkeypatch):
     assert caught.value.code == "LOGIN_CANCELLED"
 
 
-async def test_lms_login_uses_an_installed_browser_when_chromium_is_missing(monkeypatch):
+async def test_sign_in_prefers_the_installed_browser_and_falls_back(monkeypatch):
     page = FakePage((LMS + "/my/", {"sesskey": "k3y", "userId": 7}))
     playwright, browser, _ = lms_window(monkeypatch, page)
-    playwright.chromium.launch.side_effect = [BrowserError("Executable doesn't exist"), browser]
+    playwright.chromium.launch.side_effect = [BrowserError("no Edge"), browser]
     await lms_browser_login(MagicMock(), timeout=5)
-    assert playwright.chromium.launch.await_args.kwargs == {"headless": False, "channel": "msedge"}
+    launches = [call.kwargs for call in playwright.chromium.launch.await_args_list]
+    assert launches == [{"headless": False, "channel": "msedge"}, {"headless": False}]
+
+
+class QalamPage(FakePage):
+    """Steps are (url, html). The sign-in page's content may never be read, only its title."""
+
+    page_title = "Qalam"
+
+    async def title(self):
+        return self.page_title
+
+    async def content(self):
+        url, html = self.steps[0]
+        assert url.startswith(QALAM + "/student/"), "must never read the sign-in page"
+        if isinstance(html, Exception):
+            raise html
+        return html
+
+    async def evaluate(self, script):
+        if script == "navigator.userAgent":
+            return "test-agent"
+        return await super().evaluate(script)
+
+
+QALAM = "https://qalam.nust.edu.pk"
+QALAM_COOKIE = {"name": "session_id", "value": "synthetic", "domain": "qalam.nust.edu.pk"}
+
+
+async def test_qalam_login_never_reads_the_sign_in_page(monkeypatch, store, fixtures):
+    page = QalamPage(
+        (QALAM + "/web/login", None),
+        (QALAM + "/web/login", None),
+        (QALAM + "/student/dashboard", BrowserError("page is navigating")),
+        (QALAM + "/student/dashboard", fixtures["dashboard"]),
+    )
+    _, _, context = lms_window(monkeypatch, page)
+    context.cookies.return_value = [{**QALAM_COOKIE, "expires": -1}]
+    assert (await browser_login(store, timeout=5))["authenticated"]
+    saved = store.load()
+    assert saved["cookies"][0]["value"] == "synthetic" and saved["user_agent"] == "test-agent"
+
+
+async def test_qalam_login_reports_a_cloudflare_block(monkeypatch, store):
+    page = QalamPage((QALAM + "/web/login", None))
+    page.page_title = "Attention Required! | Cloudflare"
+    lms_window(monkeypatch, page)
+    with pytest.raises(QalamError) as caught:
+        await browser_login(store, timeout=5)
+    assert caught.value.code == "PORTAL_BLOCKED"
+
+
+async def test_one_window_signs_into_both_in_turn(monkeypatch, store, fixtures):
+    service = MagicMock()
+    page = QalamPage(
+        (QALAM + "/web/login", None),
+        (QALAM + "/student/dashboard", fixtures["dashboard"]),
+        (AMS + "/login.php", None),
+        (LMS + "/my/", {"sesskey": "k3y", "userId": 7}),
+    )
+    playwright, browser, context = lms_window(monkeypatch, page)
+    context.cookies.side_effect = [
+        [{**QALAM_COOKIE, "expires": -1}],
+        [{"name": "MoodleSession", "value": "synthetic"}],
+    ]
+    results = await sign_in_window(store, service, ["qalam", "lms"], timeout=5)
+    assert results["qalam"]["ok"] and "lms" in results
+    assert page.visited == [QALAM + "/web/login", LMS + "/my/"]
+    service.save_web_session.assert_called_once()
+    playwright.chromium.launch.assert_awaited_once()
+    browser.close.assert_awaited_once()
+
+
+async def test_a_qalam_failure_does_not_stop_the_lms(monkeypatch, store):
+    page = QalamPage((QALAM + "/web/login", None), (LMS + "/my/", {"sesskey": "k", "userId": 7}))
+    titles = iter(["Attention Required! | Cloudflare"])
+
+    async def title():
+        return next(titles)
+
+    page.title = title
+    page.steps.insert(0, page.steps[0])
+    lms_window(monkeypatch, page)
+    service = MagicMock()
+    results = await sign_in_window(store, service, ["qalam", "lms"], timeout=5)
+    assert results["qalam"]["error"] == "PORTAL_BLOCKED"
+    service.save_web_session.assert_called_once()
+
+
+async def test_closing_the_window_stops_the_whole_sign_in(monkeypatch, store):
+    page = QalamPage((QALAM + "/web/login", None))
+    page.closed = True
+    lms_window(monkeypatch, page)
+    results = await sign_in_window(store, MagicMock(), ["qalam", "lms"], timeout=5)
+    assert results["qalam"]["error"] == "LOGIN_CANCELLED"
+    assert page.visited == [QALAM + "/web/login"]

@@ -126,7 +126,17 @@ in. This server never reads the sign-in page. To do only this part:
 uv run qalam-mcp login --only lms --browser
 ```
 
-With that kind of sign-in, `lms_list_courses`, `lms_deadlines` and `lms_notifications` work.
+On Windows you can sign in without a terminal. This puts **Sign in to NUST** on your Desktop:
+
+```bash
+uv run qalam-mcp shortcut
+```
+
+Double-click it to open one browser window for Qalam and then the LMS. It skips whichever is
+still signed in, and closes when both work. A Qalam sign-in made in a browser cannot renew
+itself: the password is never seen, so there is nothing to remember.
+
+With a browser sign-in, `lms_list_courses`, `lms_deadlines` and `lms_notifications` work.
 The other LMS tools need the mobile service and return `LMS_SERVICE_DISABLED`. The LMS ends
 idle web sessions (after an hour when this was written), so expect to sign in again.
 

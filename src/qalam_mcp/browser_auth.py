@@ -2,6 +2,8 @@
 
 import asyncio
 import time
+from collections.abc import Callable
+from contextlib import asynccontextmanager
 
 from playwright.async_api import Error as BrowserError
 from playwright.async_api import async_playwright
@@ -93,135 +95,162 @@ def browser_read(cdp_url: str, path: str) -> tuple[str, list[dict], str]:
         ) from exc
 
 
-async def browser_login(
-    store: SessionStore, timeout: int = 300, cdp_url: str | None = None
-) -> dict:
+async def launch_visible(playwright):
+    """The Edge that Windows ships, or Playwright's own Chromium elsewhere."""
+    try:
+        return await playwright.chromium.launch(headless=False, channel="msedge")
+    except BrowserError:
+        return await playwright.chromium.launch(headless=False)
+
+
+@asynccontextmanager
+async def visible_window(cdp_url: str | None = None):
+    """Yields (context, page). An attached browser is left running, a launched one is closed."""
     try:
         async with async_playwright() as p:
             if cdp_url:
                 browser = await p.chromium.connect_over_cdp(cdp_url)
                 context = browser.contexts[0] if browser.contexts else await browser.new_context()
             else:
-                browser = await p.chromium.launch(headless=False)
+                browser = await launch_visible(p)
                 context = await browser.new_context()
             page = await context.new_page()
             try:
-                await page.goto(ORIGIN + "/web/login", wait_until="domcontentloaded")
-                deadline = time.monotonic() + timeout
-                while time.monotonic() < deadline:
-                    if page.is_closed():
-                        raise QalamError(
-                            "LOGIN_CANCELLED", "Browser login was closed before completion."
-                        )
-                    url = page.url
-                    html = await page.content()
-                    if parsers.page_state(html) == "blocked":
-                        raise QalamError(
-                            "PORTAL_BLOCKED",
-                            "Cloudflare blocked Qalam in the browser. Try your own network "
-                            "or contact Qalam support; credentials have not been checked.",
-                        )
-                    if url.startswith(ORIGIN + "/student/"):
-                        if parsers.page_state(html) == "content" and parsers.is_student_page(html):
-                            cookies = await context.cookies(ORIGIN)
-                            # Retain browser cookie attributes supported by the HTTP client.
-                            for cookie in cookies:
-                                if cookie.get("expires", -1) < 0:
-                                    cookie["expires"] = None
-                            with store.locked():
-                                store.write(
-                                    {
-                                        "cookies": [
-                                            c for c in cookies if c["domain"].lstrip(".") == HOST
-                                        ],
-                                        "user_agent": await page.evaluate("navigator.userAgent"),
-                                        "username": None,
-                                        "authenticated_at": now(),
-                                    }
-                                )
-                                QalamCredentials(store.directory).forget()
-                            return {
-                                "ok": True,
-                                "authenticated": True,
-                                "message": "Browser session saved. You can now use any agent.",
-                            }
-                    await asyncio.sleep(1)
-                raise QalamError(
-                    "LOGIN_TIMEOUT", "Browser sign-in timed out. Retry qalam-mcp login --browser."
-                )
+                yield context, page
             finally:
-                await page.close()
-                if not cdp_url:
+                if cdp_url:
+                    await page.close()
+                else:
                     await browser.close()
     except BrowserError as exc:
         raise QalamError(
             "BROWSER_UNAVAILABLE",
-            "Could not start or use Chromium. Install it with "
-            "`uv run playwright install --with-deps chromium` and run browser login on a machine "
-            "with a desktop. Alternatively pass --cdp-url for a browser you already launched.",
+            "Could not start or use a browser. Install one with `uv run playwright install "
+            "chromium` and run browser login on a machine with a desktop. Alternatively pass "
+            "--cdp-url for a browser you already launched.",
         ) from exc
 
 
-async def launch_visible(playwright):
-    """Playwright's Chromium, or the Edge that Windows ships when it is not installed."""
+async def open_page(page, url: str) -> None:
     try:
-        return await playwright.chromium.launch(headless=False)
-    except BrowserError:
-        return await playwright.chromium.launch(headless=False, channel="msedge")
+        await page.goto(url, wait_until="domcontentloaded")
+    except BrowserError as exc:
+        if page.is_closed():
+            raise cancelled() from exc
+        raise QalamError("NETWORK_ERROR", "Could not open the sign-in page.") from exc
 
 
-async def lms_identity(page, base: str) -> dict | None:
-    """Who the LMS says is signed in. Pages of any other site, such as NUST's single sign-on
-    where the password is typed, are never read."""
-    if not page.url.startswith(base + "/"):
-        return None
-    try:
-        identity = await page.evaluate(LMS_IDENTITY)
-    except BrowserError:
-        return None  # navigating; look again
-    if not identity or not identity.get("sesskey"):
-        return None
-    return identity if int(identity.get("userId") or 0) > GUEST_USER_ID else None
+def cancelled() -> QalamError:
+    return QalamError("LOGIN_CANCELLED", "Browser login was closed before completion.")
+
+
+async def until_signed_in(context, look: Callable, timeout: int) -> dict:
+    """Asks `look` about every open tab until one answers."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        # Single sign-on may continue in another tab.
+        pages = [tab for tab in context.pages if not tab.is_closed()]
+        if not pages:
+            raise cancelled()
+        for tab in pages:
+            try:
+                result = await look(tab)
+            except BrowserError:
+                continue  # navigating or closing; look again
+            if result:
+                return result
+        await asyncio.sleep(POLL_SECONDS)
+    raise QalamError("LOGIN_TIMEOUT", "Browser sign-in timed out. Try again.")
+
+
+async def qalam_sign_in(context, page, store: SessionStore, timeout: int) -> dict:
+    """The user signs in on Qalam's own page. Its content is never read, only its title, which
+    is where a Cloudflare block shows."""
+
+    async def look(tab):
+        if not tab.url.startswith(ORIGIN + "/student/"):
+            title = (await tab.title()).lower()
+            if "cloudflare" in title and "attention required" in title:
+                raise QalamError(
+                    "PORTAL_BLOCKED",
+                    "Cloudflare blocked Qalam in the browser. Try your own network "
+                    "or contact Qalam support; credentials have not been checked.",
+                )
+            return None
+        html = await tab.content()
+        if parsers.page_state(html) != "content" or not parsers.is_student_page(html):
+            return None
+        return {"user_agent": await tab.evaluate("navigator.userAgent")}
+
+    await open_page(page, ORIGIN + "/web/login")
+    found = await until_signed_in(context, look, timeout)
+    # Retain browser cookie attributes supported by the HTTP client.
+    cookies = [c for c in await context.cookies(ORIGIN) if c["domain"].lstrip(".") == HOST]
+    for cookie in cookies:
+        if cookie.get("expires", -1) < 0:
+            cookie["expires"] = None
+
+    def save():
+        with store.locked():
+            store.write({**found, "cookies": cookies, "username": None, "authenticated_at": now()})
+            QalamCredentials(store.directory).forget()
+
+    await asyncio.to_thread(save)
+    return {
+        "ok": True,
+        "authenticated": True,
+        "message": "Browser session saved. You can now use any agent.",
+    }
+
+
+async def lms_sign_in(context, page, service: LmsService, timeout: int) -> dict:
+    """The user signs in on NUST's single sign-on. Pages outside the LMS are never read."""
+    base = base_url()
+
+    async def look(tab):
+        if not tab.url.startswith(base + "/"):
+            return None
+        identity = await tab.evaluate(LMS_IDENTITY)
+        if not identity or not identity.get("sesskey"):
+            return None
+        return identity if int(identity.get("userId") or 0) > GUEST_USER_ID else None
+
+    await open_page(page, base + "/my/")
+    identity = await until_signed_in(context, look, timeout)
+    return await asyncio.to_thread(
+        service.save_web_session,
+        cookies={c["name"]: c["value"] for c in await context.cookies(base)},
+        sesskey=identity["sesskey"],
+        user_id=int(identity["userId"]),
+    )
+
+
+async def browser_login(
+    store: SessionStore, timeout: int = 300, cdp_url: str | None = None
+) -> dict:
+    async with visible_window(cdp_url) as (context, page):
+        return await qalam_sign_in(context, page, store, timeout)
 
 
 async def lms_browser_login(service: LmsService, timeout: int = 300) -> dict:
-    """The user signs in on NUST's own page; only the resulting LMS session is kept."""
-    base = base_url()
-    try:
-        async with async_playwright() as p:
-            browser = await launch_visible(p)
+    async with visible_window() as (context, page):
+        return await lms_sign_in(context, page, service, timeout)
+
+
+async def sign_in_window(
+    store: SessionStore, service: LmsService, systems: list[str], timeout: int = 300
+) -> dict[str, dict]:
+    """One window, one system after the other. Closing it leaves out the systems not reached."""
+    results = {}
+    async with visible_window() as (context, page):
+        for name in systems:
             try:
-                context = await browser.new_context()
-                page = await context.new_page()
-                await page.goto(base + "/my/", wait_until="domcontentloaded")
-                deadline = time.monotonic() + timeout
-                while time.monotonic() < deadline:
-                    # Single sign-on may open the LMS in another tab.
-                    pages = [tab for tab in context.pages if not tab.is_closed()]
-                    if not pages:
-                        raise QalamError(
-                            "LOGIN_CANCELLED", "Browser login was closed before completion."
-                        )
-                    for tab in pages:
-                        identity = await lms_identity(tab, base)
-                        if identity:
-                            cookies = await context.cookies(base)
-                            return await asyncio.to_thread(
-                                service.save_web_session,
-                                cookies={c["name"]: c["value"] for c in cookies},
-                                sesskey=identity["sesskey"],
-                                user_id=int(identity["userId"]),
-                            )
-                    await asyncio.sleep(POLL_SECONDS)
-                raise QalamError(
-                    "LOGIN_TIMEOUT",
-                    "LMS sign-in timed out. Retry qalam-mcp login --only lms --browser.",
-                )
-            finally:
-                await browser.close()
-    except BrowserError as exc:
-        raise QalamError(
-            "BROWSER_UNAVAILABLE",
-            "Could not start or use a browser. Install one with `uv run playwright install "
-            "chromium` and run the login on a machine with a desktop.",
-        ) from exc
+                if name == "qalam":
+                    results[name] = await qalam_sign_in(context, page, store, timeout)
+                else:
+                    results[name] = await lms_sign_in(context, page, service, timeout)
+            except QalamError as exc:
+                results[name] = exc.as_dict()
+                if exc.code == "LOGIN_CANCELLED":
+                    break
+    return results
