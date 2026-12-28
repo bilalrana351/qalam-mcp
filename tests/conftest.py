@@ -4,7 +4,9 @@ from urllib.parse import parse_qsl
 
 import httpx
 import pytest
+from keyring.errors import PasswordDeleteError
 
+from qalam_mcp import session
 from qalam_mcp.client import QalamClient
 from qalam_mcp.lms.service import LmsService
 from qalam_mcp.session import HOST, LmsSessionStore, SessionStore
@@ -14,6 +16,32 @@ from qalam_mcp.session import HOST, LmsSessionStore, SessionStore
 def fixtures():
     directory = Path(__file__).parent / "fixtures"
     return {p.stem: p.read_text() for p in directory.glob("*.html")}
+
+
+class MemoryVault:
+    """Stands in for Windows Credential Manager so tests never touch the real one."""
+
+    def __init__(self):
+        self.entries = {}
+
+    def set_password(self, service, account, value):
+        self.entries[service, account] = value
+
+    def get_password(self, service, account):
+        return self.entries.get((service, account))
+
+    def delete_password(self, service, account):
+        if self.entries.pop((service, account), None) is None:
+            raise PasswordDeleteError(service)
+
+
+@pytest.fixture(autouse=True)
+def vault(request, monkeypatch):
+    if "real_vault" in request.keywords:
+        return None
+    memory = MemoryVault()
+    monkeypatch.setattr(session, "credential_vault", lambda: memory, raising=False)
+    return memory
 
 
 @pytest.fixture

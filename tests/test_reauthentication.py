@@ -9,7 +9,7 @@ import pytest
 
 from qalam_mcp.client import QalamClient
 from qalam_mcp.errors import QalamError
-from qalam_mcp.session import QalamCredentials, SessionStore
+from qalam_mcp.session import SessionStore
 
 LOGIN = '<input name="csrf_token" value="test-csrf"><input type="password">'
 BLOCK = "<title>Attention Required! | Cloudflare</title><div>Sorry, you have been blocked</div>"
@@ -205,23 +205,3 @@ def test_replayed_get_cannot_cause_unbounded_renewal(store, portal):
     with pytest.raises(QalamError) as caught:
         make_client(store, portal).list_courses()
     assert caught.value.code == "AUTO_LOGIN_DEFERRED" and portal.posts == 2
-
-
-def test_private_credentials_permissions_and_symlink_rejection(store):
-    credentials = QalamCredentials(store.directory)
-    with store.locked():
-        credentials.save("synthetic-user", "synthetic-password")
-    path = store.directory / credentials.filename
-    assert path.stat().st_mode & 0o777 == 0o600
-    assert store.directory.stat().st_mode & 0o777 == 0o700
-    path.chmod(0o644)
-    with pytest.raises(QalamError) as caught:
-        credentials.read()
-    assert caught.value.code == "CREDENTIALS_UNSAFE"
-    path.chmod(0o600)
-    other = path.with_name("other.json")
-    path.rename(other)
-    path.symlink_to(other)
-    with pytest.raises(QalamError) as caught:
-        credentials.read()
-    assert caught.value.code == "CREDENTIALS_UNSAFE"

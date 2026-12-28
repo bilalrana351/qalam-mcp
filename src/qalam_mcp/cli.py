@@ -43,8 +43,8 @@ def parser() -> argparse.ArgumentParser:
     login.add_argument(
         "--remember-qalam",
         action="store_true",
-        help="Opt in to automatic Qalam re-login. Saves the password in a private local "
-        "0600 file, without encryption. Direct HTTPS only; logout removes it.",
+        help="Opt in to automatic Qalam re-login. Saves the password in Windows Credential "
+        "Manager, never in a file. Direct HTTPS only; logout removes it.",
     )
     status = sub.add_parser("status", help="Check Qalam and LMS sign-ins.")
     status.add_argument("--offline", action="store_true")

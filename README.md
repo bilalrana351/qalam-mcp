@@ -148,13 +148,12 @@ If Qalam frequently expires your session, enable automatic re-login explicitly:
 uv run qalam-mcp login --only qalam --remember-qalam
 ```
 
-This saves your Qalam username and **plaintext password, without encryption**, in
-`qalam-credentials.json` in the private state folder outside the project. On POSIX the
-folder is `0700` and the file is `0600`; only your OS user can read it. Anyone with access
-to your OS account or its backups can still read the password. It is never included in
-tool results, logs, session cookies, or MCP configuration. Default login remains
-password-free on disk. An agent may use `nust_login(..., remember_qalam=True)` only after
-you explicitly ask it to remember your credentials.
+This saves your Qalam username and password in **Windows Credential Manager**, never in a
+file. Windows encrypts the entry for your Windows account; programs you run under that account
+can still ask for it. It is never included in tool results, logs, session files, or MCP
+configuration. On other systems this option is refused. An agent may use
+`nust_login(..., remember_qalam=True)` only after you explicitly ask it to remember your
+credentials.
 
 On a missing or expired session, the next Qalam read signs in and retries that read once.
 A shared lock prevents simultaneous agents from repeating the login. A failed automatic

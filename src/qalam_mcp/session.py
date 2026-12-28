@@ -4,10 +4,11 @@ import json
 import os
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from filelock import FileLock, Timeout
+from keyring.errors import PasswordDeleteError
 from platformdirs import user_data_path
 
 from .errors import QalamError
@@ -139,54 +140,95 @@ class LmsSessionStore(PrivateStore):
             self.write_private(self.filename, json.dumps(data))
 
 
-class QalamCredentials(PrivateStore):
-    """Opt-in plaintext credentials, protected like cookies. Use the Qalam session lock.
+def credential_vault():
+    """Windows Credential Manager, or None elsewhere.
 
-    Kept separate from session.json so existing session consumers never receive passwords.
+    Named explicitly rather than through keyring's automatic choice, which could select a
+    third-party backend that writes to a file.
+    """
+    if os.name != "nt":
+        return None
+    from keyring.backends.Windows import WinVaultKeyring
+
+    vault = WinVaultKeyring()
+    vault.persist = "local machine"  # never roams with the Windows account
+    return vault
+
+
+class QalamCredentials:
+    """Opt-in Qalam credentials in Windows Credential Manager, never in a file.
+
+    Callers hold the Qalam session lock. Kept separate from session.json so existing session
+    consumers never receive passwords.
     """
 
-    filename = "qalam-credentials.json"
-    lockname = "session.lock"
-    label = "Qalam auto-login"
+    account = "qalam-auto-login"
+
+    def __init__(self, directory: Path | None = None):
+        # One entry per state directory, so a second account stays separate.
+        location = os.path.normcase((directory or state_directory()).resolve())
+        self.service = f"qalam-mcp:{location}"
+
+    @contextmanager
+    def _vault(self):
+        try:
+            yield credential_vault()
+        except QalamError:
+            raise
+        except Exception:
+            # Backend errors are not repeated: they could carry the value being stored.
+            raise QalamError(
+                "CREDENTIALS_UNAVAILABLE",
+                "Windows Credential Manager could not be used for Qalam auto-login. "
+                "Nothing was written to a file instead.",
+            ) from None
+
+    def read(self) -> dict | None:
+        with self._vault() as vault:
+            stored = vault.get_password(self.service, self.account) if vault else None
+        if stored is None:
+            return None
+        try:
+            value = json.loads(stored)
+            if not self.valid(value):
+                raise ValueError("Unsupported credentials")
+            return value
+        except (ValueError, TypeError, AttributeError):
+            raise QalamError(
+                "SESSION_INVALID", "Saved Qalam auto-login is invalid. Run qalam-mcp login."
+            ) from None
 
     def valid(self, value: dict) -> bool:
         return (
-            isinstance(value.get("username"), str)
+            value.get("version") == 1
+            and isinstance(value.get("username"), str)
             and bool(value["username"].strip())
             and isinstance(value.get("password"), str)
             and bool(value["password"])
             and isinstance(value.get("retry_after", 0), (int, float))
         )
 
-    def read(self) -> dict | None:
-        path = self.directory / self.filename
-        if path.is_symlink():
-            raise QalamError("CREDENTIALS_UNSAFE", "Auto-login credentials must not be a symlink.")
-        if path.exists() and os.name == "posix":
-            info = path.stat()
-            if info.st_mode & 0o077 or info.st_uid != os.getuid():
-                raise QalamError(
-                    "CREDENTIALS_UNSAFE",
-                    "Auto-login credentials must be owned by you with permissions 0600.",
-                )
-        return super().read()
-
     def save(self, username: str, password: str, retry_after: float = 0) -> None:
-        self.write_private(
-            self.filename,
-            json.dumps(
-                {
-                    "version": 1,
-                    "username": username,
-                    "password": password,
-                    "retry_after": retry_after,
-                }
-            ),
-        )
+        value = {
+            "version": 1,
+            "username": username,
+            "password": password,
+            "retry_after": retry_after,
+        }
+        with self._vault() as vault:
+            if vault is None:
+                raise QalamError(
+                    "AUTO_LOGIN_UNSUPPORTED",
+                    "Remembering the Qalam password needs Windows Credential Manager.",
+                )
+            vault.set_password(self.service, self.account, json.dumps(value))
 
     def defer(self, credentials: dict) -> None:
         # Shared between processes; a burst of reads must not hammer a failed login.
         self.save(credentials["username"], credentials["password"], time.time() + 300)
 
     def forget(self) -> None:
-        (self.directory / self.filename).unlink(missing_ok=True)
+        with self._vault() as vault:
+            if vault:
+                with suppress(PasswordDeleteError):  # nothing was stored
+                    vault.delete_password(self.service, self.account)

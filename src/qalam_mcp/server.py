@@ -75,8 +75,8 @@ def create_server(
         lms_username only if the LMS username differs. Ask the user for credentials when
         needed; prefer the private `qalam-mcp login` CLI when they don't want their password
         in agent history. By default the password is never saved. Only with the user's
-        explicit permission, remember_qalam=True saves Qalam credentials in a private
-        local 0600 file (plaintext, not encrypted), even if a network/Cloudflare error
+        explicit permission, remember_qalam=True saves Qalam credentials in Windows
+        Credential Manager (never in a file), even if a network/Cloudflare error
         prevents login. Expired direct-HTTPS sessions then renew once automatically.
         Rejected credentials disable auto-login; logout removes credentials too.
         Qalam BROWSER_LOGIN_REQUIRED means
