@@ -3,7 +3,7 @@ ignored and optional ones default, so only a changed shape for a field we read f
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -27,7 +27,8 @@ def when(value: Any) -> int | None:
 
 
 def iso(seconds: int | None) -> str | None:
-    return datetime.fromtimestamp(seconds).astimezone().isoformat() if seconds else None
+    # Through UTC: Windows cannot convert naive local times close to the epoch.
+    return datetime.fromtimestamp(seconds, UTC).astimezone().isoformat() if seconds else None
 
 
 def span(seconds: int) -> str:

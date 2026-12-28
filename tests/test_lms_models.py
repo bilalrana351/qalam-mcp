@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from qalam_mcp.lms import models
 from qalam_mcp.lms.models import (
     Assignment,
@@ -139,3 +141,9 @@ def test_editability():
         "late": "1m",
         "closed_reason": None,
     }
+
+
+def test_iso_handles_times_close_to_the_epoch():
+    # Windows raises OSError when a naive local time this early is converted.
+    assert datetime.fromisoformat(models.iso(1)).timestamp() == 1
+    assert models.iso(0) is None
