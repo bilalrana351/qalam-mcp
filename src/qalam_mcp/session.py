@@ -5,7 +5,7 @@ import os
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from filelock import FileLock, Timeout
@@ -25,8 +25,23 @@ def state_directory() -> Path:
     if os.name == "nt":
         # Packaged apps such as Claude desktop see a private copy of AppData, so a terminal
         # login saved there would not be shared with the server they start.
-        return Path.home() / ".qalam-mcp"
+        directory = Path.home() / ".qalam-mcp"
+        adopt_old_state(user_data_path("qalam-mcp"), directory)
+        return directory
     return user_data_path("qalam-mcp")
+
+
+def adopt_old_state(old: Path, new: Path) -> None:
+    """Moves what earlier versions kept in AppData, so no session or password is left there."""
+    for name in ("session.json", "lms-session.json", "access-token", "qalam-credentials.json"):
+        if not (old / name).is_file():
+            continue
+        with suppress(OSError):  # in use, or another process moved it first; tried again later
+            new.mkdir(parents=True, exist_ok=True)
+            if (new / name).exists():
+                (old / name).unlink()
+            else:
+                os.replace(old / name, new / name)
 
 
 class PrivateStore:
@@ -228,7 +243,11 @@ class VaultEntry:
     def forget(self) -> None:
         with self._vault() as vault:
             if vault is None:
-                return
+                raise QalamError(
+                    "CREDENTIALS_UNAVAILABLE",
+                    f"The password saved for {self.label} could not be removed, because "
+                    f"{STORE_NAME} is not available. Try again when it is.",
+                )
             try:
                 vault.delete_password(self.service, self.account)
             except PasswordDeleteError:

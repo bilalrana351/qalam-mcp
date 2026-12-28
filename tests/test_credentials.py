@@ -11,6 +11,7 @@ from test_reauthentication import Portal
 from qalam_mcp import session
 from qalam_mcp.client import QalamClient
 from qalam_mcp.errors import QalamError
+from qalam_mcp.login_safe import LoginSafe
 from qalam_mcp.session import QalamCredentials, SessionStore
 
 PASSWORD = "synthetic-password"
@@ -170,3 +171,21 @@ def test_password_file_is_kept_when_it_cannot_be_moved_and_logout_removes_it(
     assert path.exists()
     client.logout()
     assert not path.exists()
+
+
+def test_removal_is_an_error_while_the_store_is_missing_and_can_be_retried(
+    store, fixtures, vault, monkeypatch
+):
+    client = QalamClient(store, httpx.MockTransport(Portal(fixtures)))
+    client.login("synthetic-user", PASSWORD, remember=True)
+    LoginSafe(store.directory).save("synthetic-user", PASSWORD)
+    with monkeypatch.context() as gone:
+        gone.setattr(session, "credential_vault", lambda: None)
+        for remove in (client.logout, LoginSafe(store.directory).forget):
+            with pytest.raises(QalamError) as caught:
+                remove()
+            assert caught.value.code == "CREDENTIALS_UNAVAILABLE"
+        assert client.store.load() is None  # the session itself is gone either way
+    client.logout()
+    LoginSafe(store.directory).forget()
+    assert vault.entries == {}

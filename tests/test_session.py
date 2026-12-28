@@ -62,3 +62,21 @@ def test_windows_state_lives_outside_appdata(monkeypatch):
     # Packaged apps get a private copy of AppData, so a terminal login would not be shared.
     monkeypatch.delenv("QALAM_STATE_DIR", raising=False)
     assert session.state_directory() == Path.home() / ".qalam-mcp"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_windows_state_of_an_earlier_version_is_moved_not_left_behind(tmp_path, monkeypatch):
+    old, new = tmp_path / "AppData" / "qalam-mcp", tmp_path / ".qalam-mcp"
+    monkeypatch.delenv("QALAM_STATE_DIR", raising=False)
+    monkeypatch.setattr(session, "user_data_path", lambda _: old)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    names = ["session.json", "lms-session.json", "access-token", "qalam-credentials.json"]
+    old.mkdir(parents=True)
+    for name in names:
+        (old / name).write_text("old")
+    new.mkdir()
+    (new / "session.json").write_text("newer")
+    assert session.state_directory() == new
+    assert [p.name for p in old.iterdir()] == []
+    assert (new / "session.json").read_text() == "newer"
+    assert [(new / name).read_text() for name in names[1:]] == ["old"] * 3
