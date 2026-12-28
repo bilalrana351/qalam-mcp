@@ -19,6 +19,25 @@ from .session import HOST, ORIGIN, QalamCredentials, SessionStore
 
 POLL_SECONDS = 1
 GUEST_USER_ID = 1
+SIGN_ON_ORIGIN = "https://ams.nust.edu.pk"
+# Runs in one step inside the page, so the address checked is the address filled. Only the two
+# named fields are set, and the page's own button submits them.
+SIGN_ON = """({origin, username, password}) => {
+  if (location.origin !== origin) return "absent";
+  if (window.nustSubmitted) return "pending";
+  const secret = document.querySelector('form input[type="password"][name="password"]');
+  const name = secret && secret.form.elements.namedItem("username");
+  const button = secret && secret.form.querySelector('button[type="submit"]');
+  if (!name || !button) return "absent";
+  const target = new URL(secret.form.getAttribute("action") || "", location.href);
+  if (target.origin !== origin) return "absent";
+  if (password === null) return "form";
+  name.value = username;
+  secret.value = password;
+  window.nustSubmitted = true;
+  setTimeout(() => secret.form.requestSubmit(button), 50);  // after this answer is delivered
+  return "submitted";
+}"""
 LMS_IDENTITY = "() => window.M && M.cfg ? {sesskey: M.cfg.sesskey, userId: M.cfg.userId} : null"
 
 
@@ -203,12 +222,50 @@ async def qalam_sign_in(context, page, store: SessionStore, timeout: int) -> dic
     }
 
 
-async def lms_sign_in(context, page, service: LmsService, timeout: int) -> dict:
-    """The user signs in on NUST's single sign-on. Pages outside the LMS are never read."""
+class SignOn:
+    """Fills NUST's single sign-on form at most once. Codes and other checks stay with the user."""
+
+    def __init__(self, username: str, password: str):
+        self.login = {"username": username, "password": password}
+        self.sent = False
+        self.certain = True
+
+    async def look(self, tab) -> None:
+        if not tab.url.startswith(SIGN_ON_ORIGIN + "/"):
+            return
+        nothing = {"username": None, "password": None}
+        state = await self._run(tab, nothing)
+        if state != "form":
+            return
+        if self.sent:
+            if self.certain:
+                raise QalamError("LOGIN_FAILED", "NUST did not accept the saved login.")
+            return  # never a second try; the user can finish in the open window
+        # Counted before it runs: if the answer is lost, it must not be sent again.
+        self.sent, self.certain = True, False
+        state = await self._run(tab, self.login)
+        self.sent = self.certain = state == "submitted"
+
+    async def _run(self, tab, login: dict) -> str:
+        try:
+            return await tab.evaluate(SIGN_ON, {"origin": SIGN_ON_ORIGIN, **login})
+        except BrowserError:
+            # Not chained: a browser error could quote what it was asked to type.
+            raise BrowserError("The sign-in page changed.") from None
+
+
+async def lms_sign_in(
+    context, page, service: LmsService, timeout: int, login: tuple[str, str] | None = None
+) -> dict:
+    """The user signs in on NUST's single sign-on. Without a saved login, pages outside the LMS
+    are never read; with one, only its form is filled."""
     base = base_url()
+    sign_on = SignOn(*login) if login else None
 
     async def look(tab):
         if not tab.url.startswith(base + "/"):
+            if sign_on:
+                await sign_on.look(tab)
             return None
         identity = await tab.evaluate(LMS_IDENTITY)
         if not identity or not identity.get("sesskey"):
@@ -238,9 +295,14 @@ async def lms_browser_login(service: LmsService, timeout: int = 300) -> dict:
 
 
 async def sign_in_window(
-    store: SessionStore, service: LmsService, systems: list[str], timeout: int = 300
+    store: SessionStore,
+    service: LmsService,
+    systems: list[str],
+    timeout: int = 300,
+    login: tuple[str, str] | None = None,
 ) -> dict[str, dict]:
-    """One window, one system after the other. Closing it leaves out the systems not reached."""
+    """One window, one system after the other. Closing it leaves out the systems not reached.
+    `login` is filled in for the LMS only; Qalam's page is always left to the user."""
     results = {}
     async with visible_window() as (context, page):
         for name in systems:
@@ -248,7 +310,7 @@ async def sign_in_window(
                 if name == "qalam":
                     results[name] = await qalam_sign_in(context, page, store, timeout)
                 else:
-                    results[name] = await lms_sign_in(context, page, service, timeout)
+                    results[name] = await lms_sign_in(context, page, service, timeout, login)
             except QalamError as exc:
                 results[name] = exc.as_dict()
                 if exc.code == "LOGIN_CANCELLED":

@@ -62,6 +62,7 @@ Now ask your agent something.
 | --- | --- |
 | `nust_login` | Signs into Qalam and the LMS. You can pick just one with `systems`. |
 | `nust_auth_status` | Checks whether both sign-ins still work. |
+| `nust_sign_in` | Signs in with the login you saved in the login safe, when you ask for it. |
 | `nust_logout` | Forgets the saved sign-ins on this machine. |
 
 ### Qalam
@@ -126,7 +127,8 @@ in. This server never reads the sign-in page. To do only this part:
 uv run qalam-mcp login --only lms --browser
 ```
 
-On Windows you can sign in without a terminal. This puts **Sign in to NUST** on your Desktop:
+On Windows you can sign in without a terminal. This puts **Sign in to NUST** and **NUST login
+safe** on your Desktop:
 
 ```bash
 uv run qalam-mcp shortcut
@@ -135,6 +137,19 @@ uv run qalam-mcp shortcut
 Double-click it to open one browser window for Qalam and then the LMS. It skips whichever is
 still signed in, and closes when both work. A Qalam sign-in made in a browser cannot renew
 itself: the password is never seen, so there is nothing to remember.
+
+### Login safe
+
+Open **NUST login safe** and type your login once. It is kept in Windows Credential Manager,
+never in a file. From then on, ask your agent to sign you in and it calls `nust_sign_in`, which
+takes and returns no credentials. The button uses the safe too.
+
+- The password is sent only to `https://qalam.nust.edu.pk` and `https://ams.nust.edu.pk`.
+- Qalam needs nothing more from you. For the LMS a browser window opens with the login filled in
+  and sent; if NUST asks for a 6-digit code, you type it there.
+- After one rejected password the safe stops working until you save the login again, so your
+  account does not get locked.
+- **Delete saved login** in the same window removes it. `logout` keeps it.
 
 With a browser sign-in, `lms_list_courses`, `lms_deadlines` and `lms_notifications` work.
 The other LMS tools need the mobile service and return `LMS_SERVICE_DISABLED`. The LMS ends

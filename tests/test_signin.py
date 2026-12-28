@@ -21,7 +21,7 @@ def button(monkeypatch, tmp_path):
         state = {n: {"ok": True, "authenticated": n in signed_in} for n in ("qalam", "lms")}
         monkeypatch.setattr(signin.auth, "status", lambda *_: {"ok": True, **state})
 
-        async def window(store, service, systems, timeout):
+        async def window(store, service, systems, timeout, login=None):
             asked.extend(systems)
             if isinstance(outcome, Exception):
                 raise outcome
@@ -75,11 +75,12 @@ def test_a_second_click_does_not_open_a_second_window(button, tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows shortcut")
-def test_shortcut_starts_the_button_without_a_console(tmp_path):
+def test_shortcuts_start_without_a_console(tmp_path):
     from win32com.client import Dispatch
 
-    path = signin.create_shortcut(tmp_path)
-    assert path == tmp_path / "Sign in to NUST.lnk" and path.exists()
-    link = Dispatch("WScript.Shell").CreateShortcut(str(path))
-    assert Path(link.TargetPath) == Path(sys.executable).with_name("pythonw.exe")
-    assert link.Arguments == "-P -m qalam_mcp.signin"
+    expected = {"Sign in to NUST": "signin", "NUST login safe": "safe_window"}
+    assert signin.create_shortcuts(tmp_path) == [tmp_path / f"{n}.lnk" for n in expected]
+    for name, module in expected.items():
+        link = Dispatch("WScript.Shell").CreateShortcut(str(tmp_path / f"{name}.lnk"))
+        assert Path(link.TargetPath) == Path(sys.executable).with_name("pythonw.exe")
+        assert link.Arguments == f"-P -m qalam_mcp.{module}"

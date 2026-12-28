@@ -52,7 +52,7 @@ def parser() -> argparse.ArgumentParser:
     status.add_argument("--offline", action="store_true")
     logout = sub.add_parser("logout", help="Forget the shared local sign-ins.")
     logout.add_argument("--only", choices=auth.SYSTEMS)
-    sub.add_parser("shortcut", help="Put a double-click sign-in on the Windows Desktop.")
+    sub.add_parser("shortcut", help="Put the sign-in and login safe on the Windows Desktop.")
     sub.add_parser("config", help="Print local MCP JSON configuration; contains no credentials.")
     token = sub.add_parser(
         "token", help="Create/show the separate secret used for HTTP MCP access."
@@ -147,9 +147,9 @@ def main() -> None:
         elif args.command == "logout":
             result = auth.logout(QalamClient(store), lms, [args.only] if args.only else None)
         elif args.command == "shortcut":
-            from .signin import create_shortcut
+            from .signin import create_shortcuts
 
-            result = {"ok": True, "path": str(create_shortcut())}
+            result = {"ok": True, "paths": [str(path) for path in create_shortcuts()]}
         elif args.command == "config":
             result = configuration()
             if "QALAM_STATE_DIR" in os.environ:

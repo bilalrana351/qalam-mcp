@@ -19,7 +19,7 @@ DAY = 86400
 EVENT_LIMIT = 50
 NOTIFICATION_LIMIT = 40
 NOT_SIGNED_IN = (
-    "Not signed in to the LMS. Call nust_login, or have the user run qalam-mcp login. "
+    "Not signed in to the LMS. If the user asks to be signed in, call nust_sign_in. "
     "All agents share the saved sign-in."
 )
 
@@ -211,7 +211,7 @@ class LmsService:
                 "ok": True,
                 "authenticated": False,
                 "reason": "No saved LMS sign-in.",
-                "next_step": "Run qalam-mcp login, or call nust_login with user credentials.",
+                "next_step": "If the user asks to be signed in, call nust_sign_in.",
             }
         result = {
             "ok": True,

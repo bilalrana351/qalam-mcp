@@ -160,19 +160,17 @@ def credential_vault():
     return vault
 
 
-class QalamCredentials:
-    """Opt-in Qalam credentials in Windows Credential Manager, never in a file.
+class VaultEntry:
+    """One JSON value in Windows Credential Manager, never in a file."""
 
-    Callers hold the Qalam session lock. Kept separate from session.json so existing session
-    consumers never receive passwords.
-    """
-
-    account = "qalam-auto-login"
+    prefix = ""
+    account = ""
+    label = ""
 
     def __init__(self, directory: Path | None = None):
         # One entry per state directory, so a second account stays separate.
         location = os.path.normcase((directory or state_directory()).resolve())
-        self.service = f"qalam-mcp:{location}"
+        self.service = f"{self.prefix}:{location}"
 
     @contextmanager
     def _vault(self):
@@ -184,7 +182,7 @@ class QalamCredentials:
             # Backend errors are not repeated: they could carry the value being stored.
             raise QalamError(
                 "CREDENTIALS_UNAVAILABLE",
-                "Windows Credential Manager could not be used for Qalam auto-login. "
+                f"Windows Credential Manager could not be used for {self.label}. "
                 "Nothing was written to a file instead.",
             ) from None
 
@@ -195,45 +193,52 @@ class QalamCredentials:
             return None
         try:
             value = json.loads(stored)
-            if not self.valid(value):
+            if value.get("version") != 1 or not self.valid(value):
                 raise ValueError("Unsupported credentials")
             return value
         except (ValueError, TypeError, AttributeError):
             raise QalamError(
-                "SESSION_INVALID", "Saved Qalam auto-login is invalid. Run qalam-mcp login."
+                "SESSION_INVALID", f"What is saved for {self.label} is invalid. Save it again."
             ) from None
 
     def valid(self, value: dict) -> bool:
-        return (
-            value.get("version") == 1
-            and isinstance(value.get("username"), str)
-            and bool(value["username"].strip())
-            and isinstance(value.get("password"), str)
-            and bool(value["password"])
-            and isinstance(value.get("retry_after", 0), (int, float))
+        return all(
+            isinstance(value.get(name), str) and bool(value[name].strip())
+            for name in ("username", "password")
         )
 
-    def save(self, username: str, password: str, retry_after: float = 0) -> None:
-        value = {
-            "version": 1,
-            "username": username,
-            "password": password,
-            "retry_after": retry_after,
-        }
+    def store(self, **value) -> None:
         with self._vault() as vault:
             if vault is None:
                 raise QalamError(
                     "AUTO_LOGIN_UNSUPPORTED",
-                    "Remembering the Qalam password needs Windows Credential Manager.",
+                    "Remembering a NUST password needs Windows Credential Manager.",
                 )
-            vault.set_password(self.service, self.account, json.dumps(value))
-
-    def defer(self, credentials: dict) -> None:
-        # Shared between processes; a burst of reads must not hammer a failed login.
-        self.save(credentials["username"], credentials["password"], time.time() + 300)
+            vault.set_password(self.service, self.account, json.dumps({"version": 1, **value}))
 
     def forget(self) -> None:
         with self._vault() as vault:
             if vault:
                 with suppress(PasswordDeleteError):  # nothing was stored
                     vault.delete_password(self.service, self.account)
+
+
+class QalamCredentials(VaultEntry):
+    """Opt-in credentials for automatic Qalam renewal. Callers hold the Qalam session lock.
+
+    Kept separate from session.json so existing session consumers never receive passwords.
+    """
+
+    prefix = "qalam-mcp"
+    account = "qalam-auto-login"
+    label = "Qalam auto-login"
+
+    def valid(self, value: dict) -> bool:
+        return super().valid(value) and isinstance(value.get("retry_after", 0), (int, float))
+
+    def save(self, username: str, password: str, retry_after: float = 0) -> None:
+        self.store(username=username, password=password, retry_after=retry_after)
+
+    def defer(self, credentials: dict) -> None:
+        # Shared between processes; a burst of reads must not hammer a failed login.
+        self.save(credentials["username"], credentials["password"], time.time() + 300)

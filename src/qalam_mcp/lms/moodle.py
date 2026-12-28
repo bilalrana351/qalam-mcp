@@ -31,8 +31,8 @@ AUTH_MESSAGE = (
     "the user run qalam-mcp login, then retry. Passwords are not saved."
 )
 WEB_AUTH_MESSAGE = (
-    "The LMS web session has ended. Have the user run qalam-mcp login --only lms --browser and "
-    "sign in on NUST's own page. nust_login cannot renew it."
+    "The LMS web session has ended. If the user asks to be signed in, call nust_sign_in, or "
+    "have them run qalam-mcp login --only lms --browser. nust_login cannot renew it."
 )
 
 
