@@ -114,23 +114,28 @@ class SessionStore(PrivateStore):
 
 
 class LmsSessionStore(PrivateStore):
-    """The Moodle mobile token. Its own lock, so LMS calls never wait on Qalam's."""
+    """The Moodle mobile token, or a browser's web session (cookies and sesskey) where the
+    mobile service is off. Its own lock, so LMS calls never wait on Qalam's."""
 
     filename = "lms-session.json"
     lockname = "lms-session.lock"
     label = "LMS"
 
     def valid(self, value: dict) -> bool:
-        return isinstance(value.get("token"), str) and isinstance(value.get("user_id"), int)
+        web = isinstance(value.get("cookies"), dict) and isinstance(value.get("sesskey"), str)
+        return (isinstance(value.get("token"), str) or web) and isinstance(
+            value.get("user_id"), int
+        )
 
     def load(self) -> dict | None:
         with self.locked():
             return self.read()
 
     def save(self, session: dict) -> None:
+        secret = ("token",) if "token" in session else ("cookies", "sesskey")
         data = {
             "version": 1,
-            "token": session["token"],
+            **{name: session[name] for name in secret},
             "user_id": session["user_id"],
             "full_name": session.get("full_name"),
             "username": session.get("username"),
