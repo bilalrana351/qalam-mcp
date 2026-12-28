@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 
@@ -19,8 +20,9 @@ def test_lms_session_schema_permissions_and_no_extra_fields(tmp_path):
         }
     )
     path = store.directory / "lms-session.json"
-    assert (store.directory.stat().st_mode & 0o777) == 0o700
-    assert (path.stat().st_mode & 0o777) == 0o600
+    if os.name == "posix":
+        assert (store.directory.stat().st_mode & 0o777) == 0o700
+        assert (path.stat().st_mode & 0o777) == 0o600
     saved = json.loads(path.read_text())
     assert set(saved) == {
         "version",

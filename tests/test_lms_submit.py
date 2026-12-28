@@ -96,8 +96,9 @@ def test_closed_and_local_refusals(lms_service, lms, tmp_path):
         (("501", [ok, local(tmp_path / "other", "ok.pdf")]), "duplicate_name"),
         (("501", [local(tmp_path, "big.pdf", 1025)]), "file_too_large"),
         (("501", [local(tmp_path, f"f{i}.pdf") for i in range(4)]), "too_many_files"),
-        (("501", [local(tmp_path, "a:b.pdf")]), "name_not_allowed"),
     ]
+    if os.name != "nt":  # Windows cannot create a file with this name
+        cases.append((("501", [local(tmp_path, "a:b.pdf")]), "name_not_allowed"))
     for args, reason in cases:
         error = refused(lms_service, *args)
         assert (error.code, error.details["reason"]) == ("SUBMIT_REFUSED", reason), args

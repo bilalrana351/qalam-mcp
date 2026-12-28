@@ -1,4 +1,5 @@
 import json
+import os
 from urllib.parse import parse_qs
 
 import httpx
@@ -124,8 +125,9 @@ def test_permissions_and_expiring_cookie_roundtrip(store):
     )
     assert cookie_state(cookies)[0]["expires"] == 2000000000
     store.write({"cookies": cookie_state(cookies), "password": "must-not-be-stored"})
-    assert (store.directory.stat().st_mode & 0o777) == 0o700
-    assert ((store.directory / "session.json").stat().st_mode & 0o777) == 0o600
+    if os.name == "posix":
+        assert (store.directory.stat().st_mode & 0o777) == 0o700
+        assert ((store.directory / "session.json").stat().st_mode & 0o777) == 0o600
     assert "password" not in json.dumps(store.load())
     store.clear()
     assert store.load() is None
