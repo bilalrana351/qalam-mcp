@@ -34,7 +34,9 @@ def parser() -> argparse.ArgumentParser:
     login.add_argument("--lms-username", help="Only if the LMS username differs.")
     login.add_argument("--only", choices=auth.SYSTEMS, help="Sign into one system only.")
     login.add_argument(
-        "--browser", action="store_true", help="Qalam only: sign in in a visible Chromium window."
+        "--browser",
+        action="store_true",
+        help="Sign in in a visible browser window: Qalam, or the LMS with --only lms.",
     )
     login.add_argument(
         "--cdp-url", help="Use an existing Chromium debug endpoint for browser login."
@@ -43,19 +45,40 @@ def parser() -> argparse.ArgumentParser:
     login.add_argument(
         "--remember-qalam",
         action="store_true",
-        help="Opt in to automatic Qalam re-login. Saves the password in a private local "
-        "0600 file, without encryption. Direct HTTPS only; logout removes it.",
+        help="Opt in to automatic Qalam re-login. Saves the password in this system's "
+        "credential store, never in a file. Direct HTTPS only; logout removes it.",
     )
     status = sub.add_parser("status", help="Check Qalam and LMS sign-ins.")
     status.add_argument("--offline", action="store_true")
     logout = sub.add_parser("logout", help="Forget the shared local sign-ins.")
     logout.add_argument("--only", choices=auth.SYSTEMS)
+    sub.add_parser(
+        "shortcut",
+        help="Add Sign in to NUST and NUST login safe to the "
+        "Desktop, or to the applications menu on Linux.",
+    )
     sub.add_parser("config", help="Print local MCP JSON configuration; contains no credentials.")
     token = sub.add_parser(
         "token", help="Create/show the separate secret used for HTTP MCP access."
     )
     token.add_argument("--rotate", action="store_true")
     return root
+
+
+def lms_browser_result(result: dict, lms: LmsService, timeout: int) -> dict:
+    """Finishes the LMS part of a login in a browser, keeping the Qalam part as it was."""
+    from . import browser_auth
+
+    print(
+        "The LMS signs in on NUST's own page. Complete it in the browser window that opens; "
+        "it closes by itself.",
+        file=sys.stderr,
+    )
+    lms_login = auth.each(
+        {"lms": lambda: asyncio.run(browser_auth.lms_browser_login(lms, timeout))}
+    )
+    result = {**result, "lms": lms_login["lms"]}
+    return {**result, "ok": all(r["ok"] for name, r in result.items() if name != "ok")}
 
 
 def main() -> None:
@@ -96,7 +119,9 @@ def main() -> None:
         if args.command == "login":
             if args.remember_qalam and (args.browser or args.cdp_url or args.only == "lms"):
                 raise QalamError("INVALID_OPTIONS", "--remember-qalam requires direct Qalam login.")
-            if args.browser or args.cdp_url:
+            if args.browser and args.only == "lms":
+                result = lms_browser_result({}, lms, args.timeout)
+            elif args.browser or args.cdp_url:
                 from .browser_auth import browser_login
 
                 print(
@@ -119,10 +144,16 @@ def main() -> None:
                     remember_qalam=args.remember_qalam,
                 )
                 password = None
+                if result.get("lms", {}).get("error") == "LMS_BROWSER_LOGIN_REQUIRED":
+                    result = lms_browser_result(result, lms, args.timeout)
         elif args.command == "status":
             result = auth.status(QalamClient(store), lms, not args.offline)
         elif args.command == "logout":
             result = auth.logout(QalamClient(store), lms, [args.only] if args.only else None)
+        elif args.command == "shortcut":
+            from . import shortcuts
+
+            result = {"ok": True, "paths": [str(path) for path in shortcuts.create()]}
         elif args.command == "config":
             result = configuration()
             if "QALAM_STATE_DIR" in os.environ:

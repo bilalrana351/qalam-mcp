@@ -170,8 +170,7 @@ class QalamClient:
         ):
             raise QalamError(
                 "AUTH_REQUIRED",
-                "Your Qalam session expired. Run qalam-mcp login, or ask the user "
-                "for credentials and call nust_login.",
+                "Your Qalam session expired. If the user asks to be signed in, call nust_sign_in.",
             )
         if not parsers.is_student_page(response.text):
             raise QalamError(
@@ -216,8 +215,8 @@ class QalamClient:
         if not state:
             raise QalamError(
                 "AUTH_REQUIRED",
-                "Sign in once using qalam-mcp login, or ask the user for "
-                "credentials and call nust_login. All agents share the saved session.",
+                "Not signed in to Qalam. If the user asks to be signed in, call nust_sign_in. "
+                "All agents share the saved session.",
             )
         if self.cdp_url:
             from .browser_auth import browser_read
@@ -243,7 +242,7 @@ class QalamClient:
                 "authenticated": False,
                 "auto_login_enabled": auto_login,
                 "reason": "No saved session.",
-                "next_step": "Run qalam-mcp login, or call nust_login with user credentials.",
+                "next_step": "If the user asks to be signed in, call nust_sign_in.",
             }
         state = state or {}
         result = {

@@ -1,7 +1,10 @@
 import json
+import os
+from pathlib import Path
 
 import pytest
 
+from qalam_mcp import session
 from qalam_mcp.errors import QalamError
 from qalam_mcp.session import LmsSessionStore, SessionStore
 
@@ -19,8 +22,9 @@ def test_lms_session_schema_permissions_and_no_extra_fields(tmp_path):
         }
     )
     path = store.directory / "lms-session.json"
-    assert (store.directory.stat().st_mode & 0o777) == 0o700
-    assert (path.stat().st_mode & 0o777) == 0o600
+    if os.name == "posix":
+        assert (store.directory.stat().st_mode & 0o777) == 0o700
+        assert (path.stat().st_mode & 0o777) == 0o600
     saved = json.loads(path.read_text())
     assert set(saved) == {
         "version",
@@ -51,3 +55,48 @@ def test_corrupt_lms_session_is_reported(tmp_path):
     with pytest.raises(QalamError) as caught:
         store.load()
     assert caught.value.code == "SESSION_INVALID"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_windows_state_lives_outside_appdata(monkeypatch):
+    # Packaged apps get a private copy of AppData, so a terminal login would not be shared.
+    monkeypatch.delenv("QALAM_STATE_DIR", raising=False)
+    assert session.state_directory() == Path.home() / ".qalam-mcp"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_windows_state_of_an_earlier_version_is_moved_not_left_behind(tmp_path, monkeypatch):
+    old, new = tmp_path / "AppData" / "qalam-mcp", tmp_path / ".qalam-mcp"
+    monkeypatch.delenv("QALAM_STATE_DIR", raising=False)
+    monkeypatch.setattr(session, "user_data_path", lambda _: old)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    names = ["session.json", "lms-session.json", "access-token", "qalam-credentials.json"]
+    old.mkdir(parents=True)
+    for name in names:
+        (old / name).write_text("old")
+    new.mkdir()
+    (new / "session.json").write_text("newer")
+    assert session.state_directory() == new
+    assert [p.name for p in old.iterdir()] == []
+    assert (new / "session.json").read_text() == "newer"
+    assert [(new / name).read_text() for name in names[1:]] == ["old"] * 3
+
+    # Moved once only: a copy that shows up later must not undo a logout.
+    (new / "session.json").unlink()
+    (old / "session.json").write_text("old")
+    session.state_directory()
+    assert not (old / "session.json").exists() and not (new / "session.json").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_old_windows_state_found_after_the_first_start_is_not_used(tmp_path, monkeypatch):
+    # A packaged app has its own copy of AppData, which the first start did not see.
+    old = tmp_path / "AppData"
+    monkeypatch.delenv("QALAM_STATE_DIR", raising=False)
+    monkeypatch.setattr(session, "user_data_path", lambda _: old)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    new = session.state_directory()
+    old.mkdir()
+    (old / "session.json").write_text("old")
+    session.state_directory()
+    assert not (old / "session.json").exists() and not (new / "session.json").exists()

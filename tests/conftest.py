@@ -1,10 +1,13 @@
+import json
 import re
 from pathlib import Path
 from urllib.parse import parse_qsl
 
 import httpx
 import pytest
+from keyring.errors import PasswordDeleteError
 
+from qalam_mcp import session
 from qalam_mcp.client import QalamClient
 from qalam_mcp.lms.service import LmsService
 from qalam_mcp.session import HOST, LmsSessionStore, SessionStore
@@ -14,6 +17,32 @@ from qalam_mcp.session import HOST, LmsSessionStore, SessionStore
 def fixtures():
     directory = Path(__file__).parent / "fixtures"
     return {p.stem: p.read_text() for p in directory.glob("*.html")}
+
+
+class MemoryVault:
+    """Stands in for the credential store so tests never touch the real one."""
+
+    def __init__(self):
+        self.entries = {}
+
+    def set_password(self, service, account, value):
+        self.entries[service, account] = value
+
+    def get_password(self, service, account):
+        return self.entries.get((service, account))
+
+    def delete_password(self, service, account):
+        if self.entries.pop((service, account), None) is None:
+            raise PasswordDeleteError(service)
+
+
+@pytest.fixture(autouse=True)
+def vault(request, monkeypatch):
+    if "real_vault" in request.keywords:
+        return None
+    memory = MemoryVault()
+    monkeypatch.setattr(session, "credential_vault", lambda: memory, raising=False)
+    return memory
 
 
 @pytest.fixture
@@ -71,6 +100,14 @@ NOW = 1_800_000_000
 DAY = 86400
 TOKEN = "synthetic-token-0123456789abcdef"
 REST = "/webservice/rest/server.php"
+WEB_SESSION = {"cookies": {"MoodleSession": "synthetic-cookie"}, "sesskey": "synthkey01"}
+# What Moodle opens to a signed-in web page; everything else needs the mobile service.
+WEB_FUNCTIONS = {
+    "core_course_get_enrolled_courses_by_timeline_classification",
+    "core_calendar_get_action_events_by_timesort",
+    "message_popup_get_popup_notifications",
+    "core_session_time_remaining",
+}
 
 
 def plugin_configs(files=True, text=False, max_files=3, max_bytes=1024, types=""):
@@ -129,6 +166,8 @@ class FakeLms:
         self.save_effect = None
         self.drafts: dict[int, list[tuple[str, int]]] = {}
         self.clock = NOW
+        self.mobile_service = 1
+        self.web_signed_in = True
         self.courses = [
             {
                 "id": 101,
@@ -273,6 +312,11 @@ class FakeLms:
             url = str(request.url.copy_remove_param("token"))
             content_type, body = self.downloads[url]
             return httpx.Response(200, content=body, headers={"content-type": content_type})
+        if path == "/lib/ajax/service-nologin.php":
+            data = {"enablemobilewebservice": self.mobile_service}
+            return httpx.Response(200, json=[{"error": False, "data": data}])
+        if path == "/lib/ajax/service.php":
+            return httpx.Response(200, json=[self.web(request)])
         form = dict(parse_qsl(request.content.decode()))
         if path == "/login/token.php":
             self.calls.append("login")
@@ -293,7 +337,31 @@ class FakeLms:
             )
         return httpx.Response(200, json=self.answer(function, form))
 
+    def web(self, request):
+        """Moodle's checks in Moodle's order: open to web pages, signed in, sesskey."""
+        (call,) = json.loads(request.content)
+        function = call["methodname"]
+        self.calls.append(function)
+        cookie = "MoodleSession=" + WEB_SESSION["cookies"]["MoodleSession"]
+        code = None
+        if function not in WEB_FUNCTIONS:
+            code = "servicenotavailable"
+        elif not self.web_signed_in or cookie not in request.headers.get("cookie", ""):
+            code = "servicerequireslogin"
+        elif request.url.params["sesskey"] != WEB_SESSION["sesskey"]:
+            code = "invalidsesskey"
+        if code:
+            return {"error": True, "exception": {"message": "No", "errorcode": code}}
+        self.forms.append(call["args"])
+        return {"error": False, "data": self.answer(function, call["args"])}
+
     def answer(self, function, form):
+        if function == "core_session_time_remaining":
+            return {"userid": 7, "timeremaining": 3600}
+        if function == "core_course_get_enrolled_courses_by_timeline_classification":
+            assert form["classification"] == "all"
+            keep = ("id", "fullname", "shortname", "visible", "isfavourite")
+            return {"courses": [{k: c[k] for k in keep if k in c} for c in self.courses]}
         if function == "core_webservice_get_site_info":
             return {"userid": 7, "fullname": "Fixture Student", "username": "fixture-user"}
         if function == "core_enrol_get_users_courses":

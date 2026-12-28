@@ -20,6 +20,7 @@ from ..errors import QalamError
 DEFAULT_BASE_URL = "https://lms.nust.edu.pk"
 MOBILE_SERVICE = "moodle_mobile_app"
 AUTH_CODES = {"invalidtoken", "accessexception", "invalidlogin", "sitemaintenance_token"}
+WEB_AUTH_CODES = {"servicerequireslogin", "invalidsesskey", "requireloginerror"}
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 # A pluginfile auth failure is a small JSON object; a real file is never buffered past this.
 ERROR_PEEK_BYTES = 4096
@@ -28,6 +29,10 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 AUTH_MESSAGE = (
     "The LMS rejected the saved sign-in (token expired or revoked). Call nust_login, or have "
     "the user run qalam-mcp login, then retry. Passwords are not saved."
+)
+WEB_AUTH_MESSAGE = (
+    "The LMS web session has ended. If the user asks to be signed in, call nust_sign_in, or "
+    "have them run qalam-mcp login --only lms --browser. nust_login cannot renew it."
 )
 
 
@@ -143,9 +148,17 @@ class Moodle:
     Writes go over a client without keep-alive and are sent exactly once: the server drops idle
     connections silently, and a failed write on a reused one could already have been applied."""
 
-    def __init__(self, token: str | None = None, base: str | None = None, transport=None):
+    def __init__(
+        self,
+        token: str | None = None,
+        base: str | None = None,
+        transport=None,
+        cookies: dict[str, str] | None = None,
+        sesskey: str | None = None,
+    ):
         self.base = base or base_url()
         self.token = token
+        self.sesskey = sesskey
         options = {
             "timeout": httpx.Timeout(30, connect=10),
             "headers": {"User-Agent": f"qalam-mcp/{__version__}"},
@@ -156,6 +169,8 @@ class Moodle:
         else:
             options["verify"] = ssl_context()
         self.pooled = httpx.Client(**options)
+        for name, value in (cookies or {}).items():
+            self.pooled.cookies.set(name, value, domain=urlsplit(self.base).hostname)
         self.fresh = httpx.Client(
             **options, limits=httpx.Limits(max_keepalive_connections=0, max_connections=1)
         )
@@ -185,7 +200,23 @@ class Moodle:
             ) from None
         return decode(response.status_code, response.text)
 
+    def _mobile_service_off(self) -> bool:
+        """True only when the site says so; any other answer leaves the login to decide."""
+        function = "tool_mobile_get_public_config"
+        try:
+            config = self._ajax("/lib/ajax/service-nologin.php", {"info": function}, function, {})
+            return str(config.get("enablemobilewebservice", 1)) in ("0", "False")
+        except (QalamError, AttributeError):
+            return False
+
     def login(self, username: str, password: str) -> dict:
+        if self._mobile_service_off():
+            raise QalamError(
+                "LMS_BROWSER_LOGIN_REQUIRED",
+                "The LMS no longer accepts a username and password from apps; sign-in happens "
+                "on NUST's own page. Have the user run qalam-mcp login --only lms --browser. "
+                "The password was not sent.",
+            )
         form = [("username", username), ("password", password), ("service", MOBILE_SERVICE)]
         try:
             value = self._read("/login/token.php", form)
@@ -211,7 +242,38 @@ class Moodle:
             *flatten(args),
         ]
 
+    def _ajax(self, path: str, params: dict, function: str, args: dict[str, Any]) -> Any:
+        """The endpoint Moodle's own pages use. One call in, one `{error, data}` back."""
+        call = {"index": 0, "methodname": function, "args": args}
+        try:
+            response = self._send(self.pooled, path, True, params=params, json=[call])
+        except httpx.HTTPError:
+            raise QalamError(
+                "NETWORK_ERROR", "Could not reach the LMS. Check your connection and retry."
+            ) from None
+        value = decode(response.status_code, response.text)
+        reply = value[0] if isinstance(value, list) and value else None
+        if not isinstance(reply, dict):
+            raise QalamError("LMS_CHANGED", f"Unexpected {function} response from the LMS.")
+        if not reply.get("error"):
+            return reply.get("data")
+        error = reply.get("exception")
+        code = error.get("errorcode") if isinstance(error, dict) else None
+        if code in WEB_AUTH_CODES:
+            raise QalamError("AUTH_REQUIRED", WEB_AUTH_MESSAGE, {"lms_errorcode": code})
+        if code == "servicenotavailable":
+            raise QalamError(
+                "LMS_SERVICE_DISABLED",
+                "NUST has turned off the Moodle mobile service this tool needs. Courses, "
+                "deadlines and notifications still work. Use the LMS website for the rest.",
+                {"function": function},
+            )
+        raise api_error(error) or QalamError("LMS_ERROR", "The LMS refused the request.")
+
     def call(self, function: str, **args) -> Any:
+        if self.sesskey:
+            params = {"sesskey": self.sesskey, "info": function}
+            return self._ajax("/lib/ajax/service.php", params, function, args)
         return self._read("/webservice/rest/server.php", self._rest_form(function, args))
 
     def write(self, function: str, assignment_id: int, **args) -> None:

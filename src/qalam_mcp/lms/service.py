@@ -19,7 +19,7 @@ DAY = 86400
 EVENT_LIMIT = 50
 NOTIFICATION_LIMIT = 40
 NOT_SIGNED_IN = (
-    "Not signed in to the LMS. Call nust_login, or have the user run qalam-mcp login. "
+    "Not signed in to the LMS. If the user asks to be signed in, call nust_sign_in. "
     "All agents share the saved sign-in."
 )
 
@@ -136,15 +136,25 @@ class LmsService:
         session = self.store.load()
         if not session:
             raise QalamError("AUTH_REQUIRED", NOT_SIGNED_IN)
-        with Moodle(session["token"], transport=self.transport) as moodle:
+        with self._moodle(session) as moodle:
             yield moodle, session
+
+    def _moodle(self, session: dict) -> Moodle:
+        return Moodle(
+            session.get("token"),
+            transport=self.transport,
+            cookies=session.get("cookies"),
+            sesskey=session.get("sesskey"),
+        )
 
     def _done(self, moodle: Moodle, result: dict, path: str) -> dict:
         result = {"ok": True, **result, "source_url": moodle.base + path, "fetched_at": now_iso()}
         # Defence in depth: no field we return should ever carry the token.
         text = json.dumps(result)
-        if moodle.token and moodle.token in text:
-            result = json.loads(text.replace(moodle.token, "***"))
+        for secret in (moodle.token, moodle.sesskey):
+            if secret and secret in text:
+                text = text.replace(secret, "***")
+                result = json.loads(text)
         return result
 
     def login(self, username: str, password: str) -> dict:
@@ -168,6 +178,24 @@ class LmsService:
             "message": "LMS sign-in saved. All agents using this state directory can reuse it.",
         }
 
+    def save_web_session(self, cookies: dict[str, str], sesskey: str, user_id: int) -> dict:
+        """Keeps the session of a browser the user signed in with, once the LMS accepts it."""
+        session = {
+            "cookies": cookies,
+            "sesskey": sesskey,
+            "user_id": user_id,
+            "authenticated_at": now_iso(),
+        }
+        with self._moodle(session) as moodle:
+            moodle.call("core_session_time_remaining")
+        self.store.save(session)
+        return {
+            "ok": True,
+            "authenticated": True,
+            "message": "LMS browser session saved. All agents using this state directory can "
+            "reuse it until the LMS ends it.",
+        }
+
     def logout(self) -> dict:
         self.store.clear()
         return {
@@ -183,7 +211,7 @@ class LmsService:
                 "ok": True,
                 "authenticated": False,
                 "reason": "No saved LMS sign-in.",
-                "next_step": "Run qalam-mcp login, or call nust_login with user credentials.",
+                "next_step": "If the user asks to be signed in, call nust_sign_in.",
             }
         result = {
             "ok": True,
@@ -196,7 +224,11 @@ class LmsService:
             return {**result, "authenticated": None, "note": "Saved; validity not checked."}
         try:
             with self._client() as (moodle, _):
-                moodle.call("core_webservice_get_site_info")
+                moodle.call(
+                    "core_session_time_remaining"
+                    if moodle.sesskey
+                    else "core_webservice_get_site_info"
+                )
             result["authenticated"] = True
         except QalamError as exc:
             if exc.code != "AUTH_REQUIRED":
@@ -205,7 +237,18 @@ class LmsService:
         return result
 
     def _courses(self, moodle: Moodle, session: dict) -> list[CourseRef]:
-        raw = moodle.call("core_enrol_get_users_courses", userid=session["user_id"])
+        if moodle.sesskey:
+            # Most recently used first; the stable sort below keeps that order.
+            listing = moodle.call(
+                "core_course_get_enrolled_courses_by_timeline_classification",
+                classification="all",
+                limit=0,
+                offset=0,
+                sort="ul.timeaccess desc",
+            )
+            raw = parse("course list", lambda v: v["courses"], listing)
+        else:
+            raw = moodle.call("core_enrol_get_users_courses", userid=session["user_id"])
         parsed = parse("course list", lambda v: list(map(models.Course.parse, v)), raw)
         courses = [c for c in parsed if c.visible]
         courses.sort(key=lambda c: (c.favourite, c.last_access or 0), reverse=True)

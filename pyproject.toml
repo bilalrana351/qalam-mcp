@@ -9,6 +9,7 @@ dependencies = [
     "certifi>=2024.2",
     "filelock>=3.20,<4",
     "httpx>=0.28,<1",
+    "keyring>=25.6,<26",
     "mcp>=1.26,<2",
     "platformdirs>=4,<5",
     "playwright>=1.58,<2",
@@ -30,6 +31,7 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+markers = ["real_vault: uses the real credential store with synthetic values"]
 
 [tool.ruff]
 line-length = 100

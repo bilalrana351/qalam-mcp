@@ -30,6 +30,7 @@ async def test_mcp_discovery_and_academic_calls(client, lms_service, lms, tmp_pa
         assert names == {
             "nust_auth_status",
             "nust_login",
+            "nust_sign_in",
             "nust_logout",
             "qalam_list_courses",
             "qalam_attendance",
@@ -76,7 +77,7 @@ async def test_real_stdio_subprocess_and_protocol_output(tmp_path):
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as session:
             await session.initialize()
-            assert len((await session.list_tools()).tools) == 16
+            assert len((await session.list_tools()).tools) == 17
             status = await session.call_tool("nust_auth_status", {"check_online": False})
             assert not status.isError
             assert status.structuredContent["qalam"]["authenticated"] is False

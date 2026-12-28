@@ -62,6 +62,7 @@ Now ask your agent something.
 | --- | --- |
 | `nust_login` | Signs into Qalam and the LMS. You can pick just one with `systems`. |
 | `nust_auth_status` | Checks whether both sign-ins still work. |
+| `nust_sign_in` | Signs in with the login you saved in the login safe, when you ask for it. |
 | `nust_logout` | Forgets the saved sign-ins on this machine. |
 
 ### Qalam
@@ -115,11 +116,55 @@ The server refuses some submissions before sending anything: closed assignments,
 files, too many files, files that are too large and file types the assignment doesn't
 allow. If the LMS already has the same files, the server says so and does nothing.
 
+## Signing into the LMS
+
+NUST has turned off Moodle's mobile service and moved LMS sign-in to its single sign-on page
+(AMS), which has a password step and a verification step. `qalam-mcp login` notices this and
+opens a browser window. Sign in there yourself; the window closes when the LMS has you signed
+in. This server never reads the sign-in page. To do only this part:
+
+```bash
+uv run qalam-mcp login --only lms --browser
+```
+
+You can also sign in without a terminal. This adds **Sign in to NUST** and **NUST login safe**
+to your Desktop on Windows and macOS, and to the applications menu on Linux:
+
+```bash
+uv run qalam-mcp shortcut
+```
+
+Open **Sign in to NUST** to get one browser window for Qalam and then the LMS. It skips whichever is
+still signed in, and closes when both work. A Qalam sign-in made in a browser cannot renew
+itself: the password is never seen, so there is nothing to remember.
+
+The window uses Edge or Chrome if you have one of them. If not, run
+`uv run playwright install chromium` once.
+
+### Login safe
+
+Open **NUST login safe** and type your login once. It is kept in your system's own
+credential store, never in a file: Windows Credential Manager, the macOS Keychain, or on Linux
+the desktop keyring (Secret Service, as in GNOME Keyring and KWallet). From then on, ask your agent to sign you in and it calls `nust_sign_in`, which
+takes and returns no credentials. The button uses the safe too.
+
+- The password is sent only to `https://qalam.nust.edu.pk` and `https://ams.nust.edu.pk`.
+- Qalam needs nothing more from you. For the LMS a browser window opens with the login filled in
+  and sent; if NUST asks for a 6-digit code, you type it there.
+- After one rejected password the safe stops working until you save the login again, so your
+  account does not get locked.
+- **Delete saved login** in the same window removes it. `logout` keeps it.
+
+With a browser sign-in, `lms_list_courses`, `lms_deadlines` and `lms_notifications` work.
+The other LMS tools need the mobile service and return `LMS_SERVICE_DISABLED`. The LMS ends
+idle web sessions (after an hour when this was written), so expect to sign in again.
+
 ## Where your login is stored
 
 - By default the server keeps only the session that signing in produces.
 - Sessions live in your user data folder, not in the project. That's
-  `~/.local/share/qalam-mcp` on Linux and the usual app-data folder on macOS and Windows.
+  `~/.local/share/qalam-mcp` on Linux, the usual app-data folder on macOS and
+  `%USERPROFILE%\.qalam-mcp` on Windows.
   Set `QALAM_STATE_DIR` to use a different folder.
 - The files are readable only by you. They aren't encrypted, though, and anyone who can
   read them can act as you on Qalam and the LMS.
@@ -147,13 +192,15 @@ If Qalam frequently expires your session, enable automatic re-login explicitly:
 uv run qalam-mcp login --only qalam --remember-qalam
 ```
 
-This saves your Qalam username and **plaintext password, without encryption**, in
-`qalam-credentials.json` in the private state folder outside the project. On POSIX the
-folder is `0700` and the file is `0600`; only your OS user can read it. Anyone with access
-to your OS account or its backups can still read the password. It is never included in
-tool results, logs, session cookies, or MCP configuration. Default login remains
-password-free on disk. An agent may use `nust_login(..., remember_qalam=True)` only after
-you explicitly ask it to remember your credentials.
+This saves your Qalam username and password in the same credential store as the login safe,
+never in a file. The entry is encrypted for your account; programs you run under that account
+can still ask for it. It is never included in tool results, logs, session files, or MCP
+configuration. A Linux machine without a desktop keyring, such as most servers, cannot use this
+option or the safe; nothing falls back to a file. If an earlier version saved your password in
+`qalam-credentials.json`, it is moved into the credential store the next time it is needed and
+the file is deleted. Without a credential store, `logout` deletes it. An agent may use
+`nust_login(..., remember_qalam=True)` only after you explicitly ask it to remember your
+credentials.
 
 On a missing or expired session, the next Qalam read signs in and retries that read once.
 A shared lock prevents simultaneous agents from repeating the login. A failed automatic
@@ -261,8 +308,8 @@ domain. `qalam-mcp token --rotate` makes a new token. Restart the server after r
 
 ## Security notes
 
-- Your password is only sent to Qalam's login page and the LMS's login endpoint, and
-  only over HTTPS.
+- Your password is only sent to Qalam's login page, the LMS's login endpoint and NUST's
+  single sign-on page, and only over HTTPS.
 - The LMS server sends an incomplete certificate chain, so the project bundles the
   missing Sectigo intermediate certificate. Certificate checks stay on.
 - The server never logs passwords, cookies, LMS tokens or page contents.
