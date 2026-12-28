@@ -32,16 +32,25 @@ def state_directory() -> Path:
 
 
 def adopt_old_state(old: Path, new: Path) -> None:
-    """Moves what earlier versions kept in AppData, so no session or password is left there."""
+    """Moves what earlier versions kept in AppData, so no session or password is left there.
+
+    Only the first start moves files. Later ones just delete, or an old session that turns up
+    after a logout would sign the user in again.
+    """
+    done = new / "appdata-moved"
+    first = not done.exists()
     for name in ("session.json", "lms-session.json", "access-token", "qalam-credentials.json"):
         if not (old / name).is_file():
             continue
-        with suppress(OSError):  # in use, or another process moved it first; tried again later
+        with suppress(OSError):  # in use, or another process was faster; the next start retries
             new.mkdir(parents=True, exist_ok=True)
-            if (new / name).exists():
-                (old / name).unlink()
-            else:
+            if first and not (new / name).exists():
                 os.replace(old / name, new / name)
+            else:
+                (old / name).unlink()
+    if first:
+        new.mkdir(parents=True, exist_ok=True)
+        done.touch()
 
 
 class PrivateStore:

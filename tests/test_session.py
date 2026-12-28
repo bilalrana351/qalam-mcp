@@ -80,3 +80,23 @@ def test_windows_state_of_an_earlier_version_is_moved_not_left_behind(tmp_path, 
     assert [p.name for p in old.iterdir()] == []
     assert (new / "session.json").read_text() == "newer"
     assert [(new / name).read_text() for name in names[1:]] == ["old"] * 3
+
+    # Moved once only: a copy that shows up later must not undo a logout.
+    (new / "session.json").unlink()
+    (old / "session.json").write_text("old")
+    session.state_directory()
+    assert not (old / "session.json").exists() and not (new / "session.json").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_old_windows_state_found_after_the_first_start_is_not_used(tmp_path, monkeypatch):
+    # A packaged app has its own copy of AppData, which the first start did not see.
+    old = tmp_path / "AppData"
+    monkeypatch.delenv("QALAM_STATE_DIR", raising=False)
+    monkeypatch.setattr(session, "user_data_path", lambda _: old)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    new = session.state_directory()
+    old.mkdir()
+    (old / "session.json").write_text("old")
+    session.state_directory()
+    assert not (old / "session.json").exists() and not (new / "session.json").exists()
