@@ -11,7 +11,13 @@ from playwright.sync_api import sync_playwright
 from . import parsers
 from .client import now
 from .errors import QalamError
+from .lms.moodle import base_url
+from .lms.service import LmsService
 from .session import HOST, ORIGIN, QalamCredentials, SessionStore
+
+POLL_SECONDS = 1
+GUEST_USER_ID = 1
+LMS_IDENTITY = "() => window.M && M.cfg ? {sesskey: M.cfg.sesskey, userId: M.cfg.userId} : null"
 
 
 def browser_read(cdp_url: str, path: str) -> tuple[str, list[dict], str]:
@@ -153,4 +159,69 @@ async def browser_login(
             "Could not start or use Chromium. Install it with "
             "`uv run playwright install --with-deps chromium` and run browser login on a machine "
             "with a desktop. Alternatively pass --cdp-url for a browser you already launched.",
+        ) from exc
+
+
+async def launch_visible(playwright):
+    """Playwright's Chromium, or the Edge that Windows ships when it is not installed."""
+    try:
+        return await playwright.chromium.launch(headless=False)
+    except BrowserError:
+        return await playwright.chromium.launch(headless=False, channel="msedge")
+
+
+async def lms_identity(page, base: str) -> dict | None:
+    """Who the LMS says is signed in. Pages of any other site, such as NUST's single sign-on
+    where the password is typed, are never read."""
+    if not page.url.startswith(base + "/"):
+        return None
+    try:
+        identity = await page.evaluate(LMS_IDENTITY)
+    except BrowserError:
+        return None  # navigating; look again
+    if not identity or not identity.get("sesskey"):
+        return None
+    return identity if int(identity.get("userId") or 0) > GUEST_USER_ID else None
+
+
+async def lms_browser_login(service: LmsService, timeout: int = 300) -> dict:
+    """The user signs in on NUST's own page; only the resulting LMS session is kept."""
+    base = base_url()
+    try:
+        async with async_playwright() as p:
+            browser = await launch_visible(p)
+            try:
+                context = await browser.new_context()
+                page = await context.new_page()
+                await page.goto(base + "/my/", wait_until="domcontentloaded")
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    # Single sign-on may open the LMS in another tab.
+                    pages = [tab for tab in context.pages if not tab.is_closed()]
+                    if not pages:
+                        raise QalamError(
+                            "LOGIN_CANCELLED", "Browser login was closed before completion."
+                        )
+                    for tab in pages:
+                        identity = await lms_identity(tab, base)
+                        if identity:
+                            cookies = await context.cookies(base)
+                            return await asyncio.to_thread(
+                                service.save_web_session,
+                                cookies={c["name"]: c["value"] for c in cookies},
+                                sesskey=identity["sesskey"],
+                                user_id=int(identity["userId"]),
+                            )
+                    await asyncio.sleep(POLL_SECONDS)
+                raise QalamError(
+                    "LOGIN_TIMEOUT",
+                    "LMS sign-in timed out. Retry qalam-mcp login --only lms --browser.",
+                )
+            finally:
+                await browser.close()
+    except BrowserError as exc:
+        raise QalamError(
+            "BROWSER_UNAVAILABLE",
+            "Could not start or use a browser. Install one with `uv run playwright install "
+            "chromium` and run the login on a machine with a desktop.",
         ) from exc

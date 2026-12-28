@@ -1,3 +1,4 @@
+import json
 from urllib.parse import parse_qs
 
 import httpx
@@ -130,3 +131,48 @@ def test_cli_rejects_incompatible_remember_options(monkeypatch, tmp_path, option
     with pytest.raises(SystemExit) as caught:
         cli.main()
     assert caught.value.code == 1
+
+
+@pytest.mark.parametrize("arguments", [["--username", "u"], ["--only", "lms", "--browser"]])
+def test_cli_opens_a_browser_for_the_lms(monkeypatch, tmp_path, capsys, arguments):
+    monkeypatch.setenv("QALAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["qalam-mcp", "login", *arguments])
+    prompts = []
+    monkeypatch.setattr(cli.getpass, "getpass", lambda p: prompts.append(p) or "pw")
+    needs_browser = {"ok": False, "error": "LMS_BROWSER_LOGIN_REQUIRED"}
+    monkeypatch.setattr(
+        cli.auth,
+        "login",
+        lambda *a, **k: {"ok": False, "qalam": {"ok": True}, "lms": needs_browser},
+    )
+
+    async def browser(service, timeout):
+        return {"ok": True, "authenticated": True}
+
+    monkeypatch.setattr("qalam_mcp.browser_auth.lms_browser_login", browser)
+    cli.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] and result["lms"]["authenticated"]
+    # With --browser the LMS password is only ever typed on NUST's own page.
+    assert bool(prompts) == ("--browser" not in arguments)
+
+
+def test_cli_keeps_the_qalam_result_when_the_lms_browser_fails(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("QALAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["qalam-mcp", "login", "--username", "u"])
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _: "pw")
+    needs_browser = {"ok": False, "error": "LMS_BROWSER_LOGIN_REQUIRED"}
+    monkeypatch.setattr(
+        cli.auth,
+        "login",
+        lambda *a, **k: {"ok": False, "qalam": {"ok": True}, "lms": needs_browser},
+    )
+
+    async def browser(service, timeout):
+        raise QalamError("LOGIN_CANCELLED", "closed")
+
+    monkeypatch.setattr("qalam_mcp.browser_auth.lms_browser_login", browser)
+    with pytest.raises(SystemExit):
+        cli.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["qalam"]["ok"] and result["lms"]["error"] == "LOGIN_CANCELLED"

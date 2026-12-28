@@ -115,6 +115,21 @@ The server refuses some submissions before sending anything: closed assignments,
 files, too many files, files that are too large and file types the assignment doesn't
 allow. If the LMS already has the same files, the server says so and does nothing.
 
+## Signing into the LMS
+
+NUST has turned off Moodle's mobile service and moved LMS sign-in to its single sign-on page
+(AMS), which has a password step and a verification step. `qalam-mcp login` notices this and
+opens a browser window. Sign in there yourself; the window closes when the LMS has you signed
+in. This server never reads the sign-in page. To do only this part:
+
+```bash
+uv run qalam-mcp login --only lms --browser
+```
+
+With that kind of sign-in, `lms_list_courses`, `lms_deadlines` and `lms_notifications` work.
+The other LMS tools need the mobile service and return `LMS_SERVICE_DISABLED`. The LMS ends
+idle web sessions (after an hour when this was written), so expect to sign in again.
+
 ## Where your login is stored
 
 - By default the server keeps only the session that signing in produces.
